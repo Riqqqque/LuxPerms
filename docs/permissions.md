@@ -22,6 +22,15 @@ If nothing matches, the server's own default applies. For vanilla commands that'
 
 `/lp user <name> permission check <node>` shows the answer, the setting behind it, and who it's set on.
 
+## When the server is short of time
+
+Calcite gives each plugin a share of every tick. If LuxPerms' share is nearly used up, Calcite doesn't ask it until the next tick. This is rare, and mostly happens on a busy machine. Until then:
+
+- A command is refused with "Unknown command", even if the player may use it.
+- A permission that another plugin checks by itself falls back to that plugin's default. If the default is everyone, a player you denied can get through that once.
+
+So don't rely on a denial alone for something that must never happen. If the other plugin has a setting that turns the feature off or limits it to operators, use that, and give the permission to those who should have it.
+
 ## The default group
 
 Everyone without a group is in `default`. `/lp user Alex parent add mod` keeps them in it, and `/lp user Alex parent set mod` takes them out. If `mod` inherits `default`, there's no difference.

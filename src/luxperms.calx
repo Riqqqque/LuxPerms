@@ -2,7 +2,7 @@
 //
 // model.calx holds the permission rules, store.calx what's kept, commands.calx /lp, editor.calx the
 // web editor's codes and chat.calx how messages look.
-import calcite.{AbiError, CAP_PROVIDERS, CALL_KIND_PROVIDER, GlobalCtx, LOG_LEVEL_INFO, LOG_LEVEL_WARN, PERMISSION_DEFAULT_OP_LEVEL_4, PROVIDER_MODE_REPLACE, PROVIDER_PERMISSIONS, RegionCtx, Player}
+import calcite.{AbiError, CAP_PROVIDERS, CALL_KIND_PROVIDER, GlobalCtx, LOG_LEVEL_INFO, LOG_LEVEL_WARN, PERMISSION_DEFAULT_OP_LEVEL_4, PROVIDER_MODE_REPLACE, PROVIDER_PERMISSIONS, RegionCtx, Player, STATUS_STALE_HANDLE}
 import calcite.attrs.{every, on, on_reload, plugin}
 import calcite.kit.{CommandInput, Event, Part, arg_spec, command_spec, input_of, is_command, matches_target, output, suggest, u64_le}
 import commands.{BASE, OPERATOR, FileJob, FileRead, FileWritten, Import, ImportStep, ExportStep, TellPlayer, complete, run, words}
@@ -51,7 +51,15 @@ impl Part for Provider {
         let ctx = RegionCtx { token: token }
         // An operation number, the player's handle, then the node.
         let reply = if u64_le(data[0..4]) != 0 { 2u8 } else {
-            match answer(ctx, Player { raw: u64_le(data[4..12]) }, data[12..]) { ok(v) => v, err(e) => return some(e.code) }
+            match answer(ctx, Player { raw: u64_le(data[4..12]) }, data[12..]) {
+                ok(v) => v,
+                err(e) => {
+                    // Other plugins can still ask about a player who has just left. An error would
+                    // count as a fault, and five in a minute disable the plugin.
+                    if e.code != STATUS_STALE_HANDLE { return some(e.code) }
+                    2u8
+                },
+            }
         }
         return match output(ctx, [reply]) { ok => some(0), err(e) => some(e.code) }
     }
