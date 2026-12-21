@@ -1,10 +1,10 @@
 // The /lp command: what each word does, who may use it and what Tab offers.
 module commands
 
-import calcite.{AbiError, CAP_PROVIDERS, DATA_OWNER_GLOBAL, GlobalCtx, LIFETIME_SESSION, Player, RegionCtx, Uuid, World}
+import calcite.{AbiError, CAP_PROVIDERS, DATA_OWNER_GLOBAL, GlobalCtx, LIFETIME_SESSION, Player, RegionCtx, Task, Uuid, World}
 import calcite.attrs.{Owner, io, session, task}
 import calcite.kit
-import calcite.kit.{CommandInput, FileOp, IoResult, Source, TaskOn, arg_text, from_bytes, to_bytes}
+import calcite.kit.{CommandInput, FileOp, IoResult, Source, TaskOn, arg_text, cancel_task, from_bytes, to_bytes}
 import chat.{Line}
 import editor.{CHANGES, Cursor, Editing, MAX_TEXT, NOT_CHANGES, UserEdit, apply, export_lines, finished, lines_at, pack, remove_group, session_lines, unpack, unpack_text, valid_uuid, add_line, spelled_out}
 import model.{DEFAULT_GROUP, Group, META, Node, PARENT, PERMISSION, PREFIX, SUFFIX, State, Step, User, decide, drop_node, fields_of, inherits, is_short, needs_default, node_line, short_line, primary_group, put_node, read_duration, read_node, resolve, show_duration, step, valid_name, valid_text, with_default, world_key}
@@ -1034,6 +1034,8 @@ pub struct Import {
     pub who: String = ""
     pub player: i64 = 0
     pub source: String = ""
+    /// It repeats until the import is done, as `Queue` in store.calx does.
+    pub task: i64 = 0
 }
 
 const TEXT: str = "ImportText"
@@ -1053,8 +1055,8 @@ fn begin(ctx: GlobalCtx, text: List<u8>, job: Import) ! Stop {
     var started = job.copy()
     started.running = true
     try write_text(ctx, text)
+    started.task = i64.wrap((try ImportStep.after(ctx, TaskOn.Global, 1, 1, [])).raw)
     try started.put(ctx)
-    _ = try ImportStep.after(ctx, TaskOn.Global, 1, 0, [])
 }
 
 /// Fails where groups hold more than the plugin can read in its share of a tick.
@@ -1105,7 +1107,6 @@ pub fn import_step(ctx: GlobalCtx, _captures: List<u8>) ! AbiError {
     }
     if job.running {
         try job.put(ctx)
-        _ = try ImportStep.after(ctx, TaskOn.Global, 1, 0, [])
         return
     }
     let text = "Applied the changes from {job.source}: {job.changed} to groups and {job.users} to users"
@@ -1115,6 +1116,7 @@ pub fn import_step(ctx: GlobalCtx, _captures: List<u8>) ! AbiError {
 }
 
 fn finish(ctx: GlobalCtx) ! AbiError {
+    try cancel_task(ctx, Task { raw: u64.wrap((try Import.of(ctx)).task) })
     try refresh_all(ctx)
     try Import.clear(ctx)
     try ctx.data_remove(DATA_OWNER_GLOBAL, 0, LIFETIME_SESSION, TEXT)

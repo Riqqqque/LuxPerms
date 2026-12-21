@@ -2,9 +2,9 @@
 // player's worked out permissions for the session.
 module store
 
-import calcite.{AbiError, World, DATA_OWNER_GLOBAL, DATA_OWNER_PLAYER, GlobalCtx, LIFETIME_SAVED, LIFETIME_SESSION, LOG_LEVEL_ERROR, Player, RegionCtx, STATUS_BAD_LAYOUT, Uuid}
+import calcite.{AbiError, World, DATA_OWNER_GLOBAL, DATA_OWNER_PLAYER, GlobalCtx, LIFETIME_SAVED, LIFETIME_SESSION, LOG_LEVEL_ERROR, Player, RegionCtx, STATUS_BAD_LAYOUT, Task, Uuid}
 import calcite.attrs.{Owner, config, save, session, task}
-import calcite.kit.{TaskOn}
+import calcite.kit.{TaskOn, cancel_task}
 import chat.{markup}
 import model.{COMMANDS, DEFAULT_GROUP, Group, Node, State, User, fields_of, names_of, next_expiry, push_node, parents_of, primary_group, stored_node, read_state, resolve, state_text, with_default, worlds_in, world_key}
 import std.bytes
@@ -43,11 +43,13 @@ pub struct Shown {
     pub meta: List<String> = List<String>()
 }
 
-/// Players whose permissions are being worked out again.
+/// Players whose permissions are being worked out again. The task repeats until it's done, since
+/// the server drops a call where the plugin's time for the tick is up.
 @session(per: Owner.Global)
 pub struct Queue {
     pub players: List<i64> = List<i64>()
     pub running: bool = false
+    pub task: i64 = 0
 }
 
 pub struct IndexEntry {
@@ -294,7 +296,7 @@ pub fn refresh(ctx: GlobalCtx, players: List<Player>) ! AbiError {
     }
     if not q.running {
         q.running = true
-        _ = try Recompute.after(ctx, TaskOn.Global, 1, 0, [])
+        q.task = i64.wrap((try Recompute.after(ctx, TaskOn.Global, 1, 1, [])).raw)
     }
     try q.put(ctx)
 }
@@ -306,6 +308,7 @@ pub fn recompute(ctx: GlobalCtx, _captures: List<u8>) ! AbiError {
     if q.players.is_empty() {
         q.running = false
         try q.put(ctx)
+        try cancel_task(ctx, Task { raw: u64.wrap(q.task) })
         // Refused where another plugin answers for permissions, which `/lp info` shows.
         if let err(_) = ctx.permission_invalidate() { return }
         return
@@ -337,7 +340,6 @@ pub fn recompute(ctx: GlobalCtx, _captures: List<u8>) ! AbiError {
         if cfg.show_prefixes and old.prefix != shown.prefix { try ctx.player_set_prefix(p, fitted(shown.prefix)) }
     }
     try q.put(ctx)
-    _ = try Recompute.after(ctx, TaskOn.Global, 1, 0, [])
 }
 
 /// A prefix as markup, or as much of it as the server takes.
