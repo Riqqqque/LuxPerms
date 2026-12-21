@@ -3,7 +3,7 @@
 You need the Calcite nightly of 2026-12-21 or later, on Minecraft Java 26.4.1. Players join with an ordinary client.
 
 1. Stop the server and back up its folder.
-2. Put `luxperms.calcite` in `plugins/`.
+2. Download `luxperms.calcite` from the [latest release](https://github.com/Riqqqque/LuxPerms/releases/latest) and put it in `plugins/`.
 3. Add this to `calcite.properties`. If the setting is already there, add `,luxperms` to it.
 
    ```properties

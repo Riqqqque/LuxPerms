@@ -23,7 +23,7 @@ Permissions for [Calcite](https://github.com/ellipog/calcite) servers. Put playe
 
 ## Install
 
-1. Get `luxperms.calcite`. There's no release yet, so open the newest [Checks run](https://github.com/Riqqqque/LuxPerms/actions/workflows/checks.yml?query=branch%3Amain+is%3Asuccess), download **luxperms** at the bottom (GitHub asks you to sign in) and unzip it. You can also [build it](CONTRIBUTING.md#the-plugin). Put it in your server's `plugins/` folder.
+1. Download `luxperms.calcite` from the [latest release](https://github.com/Riqqqque/LuxPerms/releases/latest), or [build it](CONTRIBUTING.md#the-plugin). Put it in your server's `plugins/` folder.
 2. Add this to `calcite.properties`. If the setting is already there, add `,luxperms` to it. It lets LuxPerms answer permission checks and run at full speed.
 
    ```properties
