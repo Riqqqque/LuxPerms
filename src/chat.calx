@@ -2,11 +2,14 @@
 module chat
 
 import calcite.kit.{to_bytes}
+import std.bytes
 import std.nbt.{Tag}
 
 /// One line of chat, built a span at a time.
 pub struct Line {
     pub parts: List<Tag> = List<Tag>()
+    /// What the copy button copies.
+    copied: String = ""
 }
 
 fn event(action: String, field: String, value: Tag) -> Tag {
@@ -75,7 +78,8 @@ impl Line {
     }
 
     pub fn copy_button(mut self, text: String, value: String) {
-        self.button(text, event("copy_to_clipboard", "value", Tag.String(value.copy())))
+        self.button(text, event("copy_to_clipboard", "value", Tag.String(COPIED)))
+        self.copied = value.copy()
     }
 
     /// Opens a box to paste an editor code into. The client runs the command itself, which has room
@@ -88,8 +92,27 @@ impl Line {
         var root = LinkedMap<String, Tag>()
         root.insert("text", Tag.String(""))
         root.insert("extra", Tag.List(self.parts.copy()))
-        return to_bytes(Tag.Compound(root))
+        let out = to_bytes(Tag.Compound(root))
+        return if self.copied.is_empty() { out } else { with_copied(out, self.copied.to_bytes()) }
     }
+}
+
+/// Stands for the code to copy until the line is written.
+const COPIED: str = "@copied@"
+
+/// Puts the code in place of `COPIED`. A code is plain ASCII and can be 60,000 characters, which
+/// takes a third of a call's time to copy from tag to tag and encode.
+fn with_copied(line: List<u8>, code: List<u8>) -> List<u8> {
+    let mark = COPIED.to_bytes()
+    for i in 2..line.len() - mark.len() {
+        if line[i] != mark[0] or line[i..i + mark.len()] != mark { continue }
+        var out = line[..i - 2].copy()
+        bytes.put_u16_be(mut out, u16.wrap(code.len()))
+        out.extend(code)
+        out.extend(line[i + mark.len()..])
+        return out
+    }
+    return line.copy()
 }
 
 /// The longest code the paste box takes. A command can hold 32767 characters.

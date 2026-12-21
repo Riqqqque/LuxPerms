@@ -66,5 +66,5 @@ luxperms-changes	1
 | --- | --- |
 | A command in chat | 256 characters |
 | The Paste Changes box | 32,000 characters |
-| A code, once unpacked | 250,000 bytes |
+| A code, once unpacked | 100,000 bytes |
 | A plain text file | 900,000 bytes |

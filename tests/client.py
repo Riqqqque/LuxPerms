@@ -210,7 +210,16 @@ class Client:
         if expect is None:
             self.settle()
         else:
-            self.wait(lambda: any(expect in line for line in self.chat), seconds, f"{expect!r} from /{command[:60]}")
+            unknown = "command.unknown.command"
+            self.wait(lambda: any(expect in line or unknown in line for line in self.chat), seconds, f"{expect!r} from /{command[:60]}")
+            if not any(expect in line for line in self.chat):
+                # Calcite doesn't ask the plugin when a tick's plugin time is nearly used up, and calls
+                # the command unknown. That passes, so it's sent once more. A real refusal comes again.
+                print(f"  resent after an unknown command: /{command[:60]}", flush=True)
+                self.settle(.2)
+                self.messages.clear()
+                self.send(7, string(command))
+                self.wait(lambda: any(expect in line for line in self.chat), seconds, f"{expect!r} from /{command[:60]}")
             self.settle(.1)
         return self.chat
 

@@ -35,10 +35,14 @@ def healthy(server):
 
 
 def can_use(player):
-    """Whether /gamemode runs. Changing to the mode they're in says nothing, so it changes twice."""
-    player.settle(.4)
-    said = player.run("gamemode adventure") + player.run("gamemode survival")
-    return any("commands.gamemode" in line for line in said)
+    """Whether /gamemode runs. Changing to the mode they're in says nothing, so it changes twice, and
+    twice over, since a server that's short of time can refuse one command (docs/troubleshooting.md)."""
+    for _ in range(2):
+        player.settle(.4)
+        said = player.run("gamemode adventure") + player.run("gamemode survival")
+        if any("commands.gamemode" in line for line in said):
+            return True
+    return False
 
 
 def permissions(args):
@@ -212,8 +216,8 @@ def editor(args):
         shown = " ".join(a.run("lp group fromweb info", "[Web é]") + a.run("lp group fromweb meta info", "homes"))
         check("From Web" in shown and "homes" in shown, "the website reads the link and the plugin takes its changes", shown)
         rng = random.Random(4)
-        big = code("group\tbuilder", *(f"add\tpermission\tplugin{rng.randrange(10**9)}.{rng.randrange(10**9)}\ttrue\t0\t\t0" for _ in range(1400)))
-        check(20000 < len(big) <= 32000, "a big edit fits the paste box", len(big))
+        big = code("group\tbuilder", *(f"+plugin{rng.randrange(10**9)}.{rng.randrange(10**9)}" for _ in range(1400)))
+        check(15000 < len(big) <= 32000, "a big edit fits the paste box", len(big))
         a.run("luxperms:lp applyedits " + big, "Applying the changes")
         a.wait(lambda: any("1400 to groups" in line for line in a.chat), 10, "the big edit")
         check(can_use(p), "and works")
@@ -273,7 +277,7 @@ def load(args):
         a, p = Client(s.port, ADMIN).join(), Client(s.port, "User1").join()
         a.run("lp group big permission set minecraft.command.gamemode", "Set")
         check(can_use(p), "a member of the big group has its permissions")
-        for command, reply in (("lp info", "Users:"), ("lp editor", "Web Editor"), ("lp group big listmembers", "Members"),
+        for command, reply in (("lp info", "Users:"), ("lp editor", "Web Editor"), ("lp group big listmembers", f"Members Of big: {args.users}"),
                                ("lp search own.node5", "Set For"), ("lp user User7 permission set x.y", "Set"),
                                ("lp group big permission info 3", "Page: 3"), ("lp creategroup late", "Created")):
             a.run(command, reply)

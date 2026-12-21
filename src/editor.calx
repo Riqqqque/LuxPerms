@@ -3,7 +3,7 @@
 module editor
 
 import model.{DEFAULT_GROUP, Group, Node, State, fields_of, inherits, is_short, names_of, node_line, read_node, short_line, slot_of, valid_name, valid_text, PARENT, PERMISSION}
-import std.bytes.{base64_url, from_base64_url}
+import std.bytes.{base64_url}
 import std.zlib.{Format, compress, decompress}
 
 pub const SESSION: str = "luxperms-session\t1"
@@ -14,17 +14,18 @@ pub const MAX_TEXT: usize = 900000
 
 /// The most text a code may hold. Unpacking is one call, which has to fit in the time a plugin gets
 /// in a tick.
-pub const MAX_UNPACKED: usize = 250000
+pub const MAX_UNPACKED: usize = 100000
+
+const NOT_A_CODE: str = "That isn't an editor code. Copy it again."
 
 /// The most text `pack` takes. Packing is one call too, and costs more than unpacking.
 pub const MAX_PACKED: usize = 44000
 
-/// Lines as a code that fits in a link or a command, or none where there's too much. Long text is
+/// Text as a code that fits in a link or a command, or none where there's too much. Long text is
 /// packed less tightly or only encoded, since the best level takes ten times the work.
-pub fn pack(lines: List<String>) -> String? {
-    let text = lines.join("\n").to_bytes()
+pub fn pack(text: List<u8>) -> String? {
     if text.len() > MAX_PACKED { return none }
-    let level: u32 = if text.len() < 4000 { 9 } else if text.len() < 14000 { 1 } else { 0 }
+    let level: u32 = if text.len() < 4000 { 9 } else if text.len() < 6000 { 1 } else { 0 }
     return some(base64_url(compress(text, Format.Zlib, level)))
 }
 
@@ -34,19 +35,43 @@ pub fn unpack(code: String) -> List<String> ! String {
 }
 
 /// The text `code` holds, or the text itself where it's plain.
-pub fn unpack_text(code: String) -> String ! String {
+fn unpack_text(code: String) -> String ! String {
     let text = code.trim()
     if text.starts_with(CHANGES) { return text }
-    // The editor's button copies a whole command where the code is short.
-    let words = text.split(" ")
-    let bare = words[words.len() - 1].replace("=", "")
-    let packed = from_base64_url(bare) else fail "That isn't an editor code. Copy it again."
-    let raw = match decompress(packed, Format.Zlib, MAX_UNPACKED) {
+    let plain = String.from_utf8(try inflated(try decoded(text.to_bytes()))) else fail "That code is damaged. Copy it again."
+    return plain
+}
+
+/// The compressed bytes a code stands for, or a command that ends in one, as the editor's button
+/// copies. A big import does this and `inflated` a tick apart.
+pub fn decoded(code: List<u8>) -> List<u8> ! String {
+    var end = code.len()
+    while end > 0 and (code[end - 1] <= 32 or code[end - 1] == 61) { end -= 1 }
+    var from = end
+    while from > 0 and code[from - 1] > 32 { from -= 1 }
+    if (end - from) % 4 == 1 { fail NOT_A_CODE }
+    var out = List<u8>()
+    out.reserve((end - from) / 4 * 3 + 3)
+    var held: u32 = 0
+    var bits: u32 = 0
+    for i in from..end {
+        let c = u32(code[i])
+        let v = if c >= 97 and c <= 122 { c - 71 } else if c >= 65 and c <= 90 { c - 65 } else if c >= 48 and c <= 57 { c + 4 } else if c == 45 { 62 } else if c == 95 { 63 } else { fail NOT_A_CODE }
+        held = ((held & 255) << 6) | v
+        bits += 6
+        if bits >= 8 {
+            bits -= 8
+            out.push(u8.wrap(held >> bits))
+        }
+    }
+    return out
+}
+
+pub fn inflated(packed: List<u8>) -> List<u8> ! String {
+    return match decompress(packed, Format.Zlib, MAX_UNPACKED) {
         ok(v) => v,
         err(_) => fail "That code is incomplete or too big. Copy it again.",
     }
-    let plain = String.from_utf8(raw) else fail "That code is damaged. Copy it again."
-    return plain
 }
 
 fn split_lines(text: String) -> List<String> ! String {
@@ -95,29 +120,34 @@ pub struct Cursor {
     pub label: String = ""
 }
 
-/// A holder's nodes while lines change them. `slots` has where each setting is, so that nothing is
-/// searched for, and a removed node only loses its kind until `finished`.
+/// A holder's nodes while lines change them. `slots` has where the settings they name are, so that
+/// nothing is searched for, and a removed node only loses its kind until `finished`.
 pub struct Editing {
     pub name: String = ""
     nodes: List<Node> = List<Node>()
     weight: i32 = 0
     display: String = ""
     slots: Map<String, usize> = Map<String, usize>()
+    removed: bool = false
 }
 
 impl Editing {
-    pub fn of(name: String, nodes: own List<Node>) -> Editing {
+    /// `keys` has the key of every setting the lines change. Only those are worth finding again.
+    pub fn of(name: String, nodes: own List<Node>, keys: Set<String>) -> Editing {
         var slots = Map<String, usize>()
-        for i in 0..nodes.len() { slots.insert(slot_of(nodes[i]), i) }
+        for i in 0..nodes.len() {
+            if keys.contains(nodes[i].key) { slots.insert(slot_of(nodes[i]), i) }
+        }
         return Editing { name: name.copy(), nodes: nodes, slots: slots }
     }
 
     /// Runs one `clear`, `add` or `remove` line. True if it changed something.
     pub fn run(mut self, f: List<String>) -> bool ! String {
         if f[0] == "clear" {
-            let any = not self.slots.is_empty()
+            let any = not self.nodes.is_empty()
             self.nodes = List<Node>()
             self.slots = Map<String, usize>()
+            self.removed = false
             return any
         }
         let node = try read_node(f[1..])
@@ -125,6 +155,7 @@ impl Editing {
         if let at = self.slots.get(slot) {
             if f[0] == "remove" {
                 self.nodes[at].kind = ""
+                self.removed = true
                 _ = self.slots.remove(slot)
                 return true
             }
@@ -141,7 +172,7 @@ impl Editing {
 
 /// The nodes as the lines left them.
 pub fn finished(e: own Editing) -> List<Node> {
-    if e.slots.len() == e.nodes.len() { return e.nodes }
+    if not e.removed { return e.nodes }
     var kept = List<Node>()
     for n in e.nodes {
         if not n.kind.is_empty() { kept.push(n.copy()) }
@@ -163,12 +194,27 @@ pub fn spelled_out(line: String) -> List<String> {
     return ["add", PERMISSION, line[1..], if line.starts_with("+") { "true" } else { "false" }, "0", "", "0"]
 }
 
+/// The key of every setting the lines name.
+pub fn keys_of(lines: List<String>) -> Set<String> {
+    var keys = Set<String>()
+    for line in lines {
+        if is_short(line) {
+            keys.insert(line[1..])
+        } else if line.starts_with("add\t") or line.starts_with("remove\t") {
+            let f = fields_of(line)
+            if f.len() > 2 { keys.insert(f[2].copy()) }
+        }
+    }
+    return keys
+}
+
 /// Applies the group and track lines of a batch to `s` and gathers the user lines. `at` keeps
 /// whose nodes a batch ended on. Gives how many settings changed. A refused batch leaves `s` half
 /// changed, so throw it away.
 pub fn apply(s: mut State, lines: List<String>, at: mut Cursor, users: mut List<UserEdit>) -> i32 ! String {
     var changed: i32 = 0
     var open = Editing()
+    let keys = keys_of(lines)
     for line in lines {
         var f = fields_of(line)
         if is_short(line) { f = spelled_out(line) }
@@ -221,7 +267,7 @@ pub fn apply(s: mut State, lines: List<String>, at: mut Cursor, users: mut List<
                     // Taken out of `s` until `close`, so that a big group isn't copied.
                     let g = s.groups.remove(at.name) else fail "No group called {at.name}."
                     let (weight, display) = (g.weight, g.display.copy())
-                    open = Editing.of(at.name, g.nodes)
+                    open = Editing.of(at.name, g.nodes, keys)
                     open.weight = weight
                     open.display = display
                 }
@@ -282,17 +328,6 @@ pub fn valid_uuid(text: String) -> bool {
         i += 1
     }
     return true
-}
-
-/// The groups and tracks of a session.
-pub fn session_lines(s: State, info: String) -> List<String> {
-    var out: List<String> = [String(SESSION), "server\t{s.revision}\t{info}"]
-    for (_, g) in s.groups {
-        out.push("group\t{g.name}\t{g.weight}\t{g.display}")
-        for n in g.nodes { out.push(short_line(n)) }
-    }
-    for (name, groups) in s.tracks { out.push("track\t{name}\t{groups.join(",")}") }
-    return out
 }
 
 /// The line that adds `n`.

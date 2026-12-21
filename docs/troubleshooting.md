@@ -6,6 +6,8 @@
 
 **A command doesn't show up when a player types `/`.** The same: they need `minecraft.command.<name>`, or the permission of the plugin that has it.
 
+**A command you can use says "Unknown command" once.** Now and then, mostly just after a permission change, Calcite is too busy to ask LuxPerms whether you may use it. Run it again.
+
 **The first command in the console says "An unexpected error occurred".** Calcite does this to the first plugin command after it starts, if nothing else ran before it. Run it again.
 
 **The editor says the code is incomplete.** Part of it was cut off. Use **Copy**, not a selection by hand. Chat only holds 256 characters, so longer codes go in the **Paste Changes** box.

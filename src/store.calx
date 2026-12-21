@@ -98,6 +98,28 @@ fn read_permissions(record: List<u8>) -> State ! String {
 }
 
 /// Stores groups and tracks, and works out everyone online again.
+/// The groups and tracks as they're stored, and their revision. The editor's session has the same
+/// lines, so they don't have to be read and written again, which would double what `/lp editor` costs.
+pub fn stored_state(ctx: GlobalCtx) -> (List<u8>, i64) ! AbiError {
+    let record = try ctx.data_read(DATA_OWNER_GLOBAL, 0, LIFETIME_SAVED, PERMISSIONS)
+    if record.len() <= HEADER + 9 {
+        let s = try load_state(ctx)
+        return (state_text(s).to_bytes(), s.revision)
+    }
+    return (record[HEADER + 8..record.len() - 1].copy(), i64.wrap(bytes.u64_be(record, HEADER)))
+}
+
+/// A user's stored name, and their settings as they're stored.
+pub fn stored_user(ctx: GlobalCtx, id: Uuid) -> (String, List<u8>) ! AbiError {
+    let record = try ctx.player_data_read(id, HOLDER)
+    if record.len() <= HEADER + 1 { return (String(), List<u8>()) }
+    let end = record.len() - 1
+    var at = HEADER
+    while at < end and record[at] != 10 { at += 1 }
+    let name = String.from_utf8(record[HEADER..at]) ?? String()
+    return (name, if at + 1 < end { record[at + 1..end].copy() } else { List<u8>() })
+}
+
 pub fn save_state(ctx: GlobalCtx, s: State) ! AbiError {
     try write_state(ctx, s)
     try refresh_all(ctx)
@@ -178,11 +200,68 @@ pub fn index_lines(ctx: GlobalCtx) -> List<String> ! AbiError {
     return lines_of(try ctx.data_read(DATA_OWNER_GLOBAL, 0, LIFETIME_SAVED, INDEX))
 }
 
+/// The first `most` of `index_lines`, and how many there are in all.
+pub fn index_head(ctx: GlobalCtx, most: usize) -> (List<String>, usize) ! AbiError {
+    let record = try ctx.data_read(DATA_OWNER_GLOBAL, 0, LIFETIME_SAVED, INDEX)
+    var out = List<String>()
+    if record.len() <= HEADER + 1 { return (out, 0) }
+    let end = record.len() - 1
+    var total: usize = 0
+    var at = HEADER
+    for i in HEADER..end + 1 {
+        if i < end and record[i] != 10 { continue }
+        if i > at {
+            total += 1
+            if out.len() < most {
+                if let line = String.from_utf8(record[at..i]) { out.push(line) }
+            }
+        }
+        at = i + 1
+    }
+    return (out, total)
+}
+
 /// Reads one of `index_lines`. With thousands of users only the lines that matter should be read.
 pub fn entry_of(line: String) -> IndexEntry? {
     let f = fields_of(line)
     if f.len() != 4 { return none }
     return some(IndexEntry { uuid: f[0].copy(), name: f[1].copy(), groups: names_of(f[2]), expiry: i64.parse(f[3]) ?? 0 })
+}
+
+/// Where in `record`, the stored index, each line of a member of `group` starts. It looks at the
+/// bytes in place, since reading every line would take most of a call with a thousand users.
+pub fn members_in(record: List<u8>, group: String) -> List<usize> {
+    let name = group.to_bytes()
+    var out = List<usize>()
+    if record.len() <= HEADER + 1 { return out }
+    let end = record.len() - 1
+    var line = HEADER
+    var tabs = 0
+    // Where the group name being read starts.
+    var word = HEADER
+    for i in HEADER..end {
+        let b = record[i]
+        if b == 10 {
+            line = i + 1
+            tabs = 0
+        } else if b == 9 or (b == 44 and tabs == 2) {
+            if tabs == 2 and i - word == name.len() and same(record, word, name, name.len()) { out.push(line) }
+            if b == 9 { tabs += 1 }
+            word = i + 1
+        }
+    }
+    return out
+}
+
+pub fn index_record(ctx: GlobalCtx) -> List<u8> ! AbiError {
+    return try ctx.data_read(DATA_OWNER_GLOBAL, 0, LIFETIME_SAVED, INDEX)
+}
+
+/// The line of the index that starts at `at`.
+pub fn line_from(record: List<u8>, at: usize) -> String {
+    var end = at
+    while end < record.len() - 1 and record[end] != 10 { end += 1 }
+    return String.from_utf8(record[at..end]) ?? String()
 }
 
 /// The name on one of `index_lines`.
@@ -368,13 +447,38 @@ pub fn joined(ctx: RegionCtx, p: Player) ! AbiError {
 pub fn answer(ctx: RegionCtx, p: Player, node: List<u8>) -> u8 ! AbiError {
     var record = try ctx.data_read(DATA_OWNER_PLAYER, p.raw, LIFETIME_SESSION, RESOLVED)
     if record.is_empty() { record = (try build_here(ctx, p)).0 }
-    // Read in place, since this runs hundreds of times as a player joins. The record is a compound
-    // of byte arrays: a type, a name with a 2 byte length, then a 4 byte length and the rules.
+    // Most players have nothing limited to a world, and then there's no need to ask for theirs.
+    var world = List<u8>()
+    if has_worlds(record) {
+        let place = try ctx.player_location(p)
+        world = world_key(try ctx.world_name(World { raw: place.world })).to_bytes()
+    }
+    return decide_in(record, world, node)
+}
+
+/// What a player who's online has, for `decide_in`.
+pub fn rules_of(ctx: GlobalCtx, p: Player) -> List<u8> ! AbiError {
+    let record = try ctx.data_read(DATA_OWNER_PLAYER, p.raw, LIFETIME_SESSION, RESOLVED)
+    if not record.is_empty() { return record }
+    let u = try load_user(ctx, try ctx.player_uuid(p), "")
+    return build(try load_state(ctx), u.nodes, try now(ctx)).0
+}
+
+/// Whether the record has anything after the rules for every world.
+fn has_worlds(record: List<u8>) -> bool {
+    // A compound's type, then an array's: type, name length, the name `w`, length.
+    if record.len() < 9 { return false }
+    let next = 9 + usize(bytes.u32_be(record, 5))
+    return next < record.len() and record[next] != 0
+}
+
+/// 1 and 0 for true and false, or 2 where no rule matches. It reads the record in place, since
+/// the server asks all the time. That's a compound of byte arrays: a type, a name with a 2 byte
+/// length, then a 4 byte length and the rules. The first is for every world.
+pub fn decide_in(record: List<u8>, world: List<u8>, node: List<u8>) -> u8 {
     var at: usize = 1
     var from: usize = 0
     var to: usize = 0
-    var world = List<u8>()
-    var asked = false
     while at + 3 <= record.len() and record[at] != 0 {
         let name = usize(bytes.u16_be(record, at + 1))
         let start = at + 3 + name + 4
@@ -382,17 +486,10 @@ pub fn answer(ctx: RegionCtx, p: Player, node: List<u8>) -> u8 ! AbiError {
         if name == 1 {
             from = start
             to = end
-        } else {
-            if not asked {
-                asked = true
-                let place = try ctx.player_location(p)
-                world = world_key(try ctx.world_name(World { raw: place.world })).to_bytes()
-            }
-            if same(record, at + 4, world, name - 1) {
-                from = start
-                to = end
-                break
-            }
+        } else if not world.is_empty() and same(record, at + 4, world, name - 1) {
+            from = start
+            to = end
+            break
         }
         at = end
     }

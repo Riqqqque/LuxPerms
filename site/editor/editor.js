@@ -4,6 +4,8 @@ import { importLuckPerms, isLuckPerms } from "./luckperms.js"
 /** What the game's chat box holds, and what the Paste Changes box in game does. */
 const CHAT = 256
 const PASTE = 32000
+/** What the plugin unpacks from a code. */
+const UNPACKED = 100000
 /** `max_settings` in the plugin's config, unless the owner has raised it. */
 const MOST = 1500
 const ROWS = 200
@@ -476,7 +478,7 @@ async function save() {
   ]
   const kept = ["Mark As Saved", () => { base = structuredClone(now); render() }]
   const file = ["Download File", () => download(text)]
-  if (code.length > PASTE) {
+  if (code.length > PASTE || new TextEncoder().encode(text).length > UNPACKED) {
     body.push(el("p", {}, "This is too much to paste. Download it, put it in plugins/luxperms/files on your server, then run this:"), el("p", {}, el("code", {}, "/lp import changes.txt")))
     return dialog(`Save ${count} Changes`, body, [["Download File", () => download(text), true], kept, ["Close", null]])
   }

@@ -6,10 +6,10 @@ import calcite.attrs.{Owner, io, session, task}
 import calcite.kit
 import calcite.kit.{CommandInput, FileOp, IoResult, Source, TaskOn, arg_text, cancel_task, from_bytes, to_bytes}
 import chat.{Line}
-import editor.{CHANGES, Cursor, Editing, MAX_TEXT, NOT_CHANGES, UserEdit, apply, export_lines, finished, lines_at, pack, remove_group, session_lines, unpack, unpack_text, valid_uuid, add_line, spelled_out}
-import model.{DEFAULT_GROUP, Group, META, Node, PARENT, PERMISSION, PREFIX, SUFFIX, State, Step, User, decide, drop_node, fields_of, inherits, is_short, needs_default, node_line, short_line, primary_group, put_node, read_duration, read_node, resolve, show_duration, step, valid_name, valid_text, with_default, world_key}
+import editor.{CHANGES, Cursor, Editing, MAX_TEXT, NOT_CHANGES, UserEdit, apply, export_lines, finished, lines_at, pack, remove_group, SESSION, unpack, decoded, inflated, valid_uuid, add_line, spelled_out, keys_of}
+import model.{DEFAULT_GROUP, Group, META, Node, PARENT, PERMISSION, PREFIX, SUFFIX, State, Step, User, decide, drop_node, fields_of, inherits, is_short, needs_default, node_line, primary_group, put_node, read_duration, read_node, resolve, show_duration, step, valid_name, valid_text, with_default, world_key}
 import std.nbt.{Tag}
-import store.{Config, HEADER, History, entry_name, entry_of, index_lines, load_state, load_user, note, now, read_uuid, refresh_all, save_state, save_users, text_record, uuid_text, write_state}
+import store.{Config, HEADER, History, entry_name, entry_of, decide_in, index_head, index_lines, index_record, line_from, members_in, rules_of, load_state, load_user, note, now, read_uuid, refresh_all, save_state, save_users, stored_state, stored_user, text_record, uuid_text, write_state}
 
 pub const BASE: str = "luxperms.use"
 pub const OPERATOR: str = "luxperms.operator"
@@ -97,27 +97,30 @@ struct Rights {
     answering: bool = false
     /// Whether what no rule decides is allowed, as it is for operators.
     operator: bool = false
-    rules: List<(String, bool)> = List<(String, bool)>()
+    /// The player's rules as `answer` in store.calx reads them.
+    rules: List<u8> = List<u8>()
+    world: List<u8> = List<u8>()
 }
 
 impl Rights {
     fn of(ctx: GlobalCtx, source: Source, operator: bool) -> Rights ! AbiError {
         let p = source.player() else return Rights()
         if not (try active(ctx)) { return Rights { player: some(p) } }
-        let u = try load_user(ctx, try ctx.player_uuid(p), "")
-        var world = String()
+        var world = List<u8>()
         for online in try ctx.server_players() {
-            if online.player == p.raw { world = world_key(try ctx.world_name(World { raw: online.world })) }
+            if online.player == p.raw { world = world_key(try ctx.world_name(World { raw: online.world })).to_bytes() }
         }
-        let e = resolve(try load_state(ctx), with_default(u.nodes), world, try now(ctx))
-        return Rights { player: some(p), answering: true, operator: operator, rules: e.permissions.copy() }
+        return Rights { player: some(p), answering: true, operator: operator, rules: try rules_of(ctx, p), world: world }
     }
 
     fn has(self, ctx: GlobalCtx, node: String) -> bool ! AbiError {
         let p = self.player else return true
         if not self.answering { return try ctx.permission_check(p, node) }
-        if let found = decide(self.rules, node) { return found.1 }
-        return self.operator
+        return match decide_in(self.rules, self.world, node.to_bytes()) {
+            0 => false,
+            1 => true,
+            _ => self.operator,
+        }
     }
 }
 
@@ -229,7 +232,7 @@ fn info(c: mut Call) ! Stop {
     var n = Line.new()
     n.field("Groups", "{s.groups.len()}")
     n.field("Tracks", "{s.tracks.len()}")
-    n.field("Users", "{(try index_lines(c.ctx)).len()}")
+    n.field("Users", "{(try index_head(c.ctx, 0)).1}")
     c.say(n)
     if not (try c.ctx.has_capability(CAP_PROVIDERS)) {
         var w = Line.new()
@@ -693,20 +696,18 @@ fn group(c: mut Call) ! Stop {
         },
         "listmembers" => {
             try c.allow("group.listmembers")
-            var members = List<String>()
-            for line in try index_lines(c.ctx) {
-                if not line.contains(name) { continue }
-                let u = entry_of(line) else continue
-                if u.groups.contains(name) { members.push(u.name.copy()) }
-            }
+            let record = try index_record(c.ctx)
+            let members = members_in(record, name)
             let (page, pages, skip) = page_of(c, 3, members.len())
             var l = Line.new()
             l.field("Members Of {name}", "{members.len()}")
             if pages > 1 { l.field("Page", "{page}/{pages}") }
             c.say(l)
             if members.len() > 0 {
+                var names = List<String>()
+                for at in members[skip..members.len().min(skip + PAGE)] { names.push(entry_name(line_from(record, at))) }
                 var row = Line.new()
-                row.span(members[skip..members.len().min(skip + PAGE)].join(", "), "green")
+                row.span(names.join(", "), "green")
                 c.say(row)
             }
             if name == DEFAULT_GROUP {
@@ -749,12 +750,12 @@ fn group(c: mut Call) ! Stop {
 
 /// Points every parent, track and member of `from` at `to`, then deletes `from`.
 fn rename_group(ctx: GlobalCtx, s: mut State, from: String, to: String) ! Stop {
+    let record = try index_record(ctx)
+    let found = members_in(record, from)
+    if found.len() > EDITOR_USERS { fail Stop.Say("{from} has too many members to rename. Give it a display name instead.") }
     var members = List<User>()
-    for line in try index_lines(ctx) {
-        if not line.contains(from) { continue }
-        let u = entry_of(line) else continue
-        if not u.groups.contains(from) { continue }
-        if members.len() >= EDITOR_USERS { fail Stop.Say("{from} has too many members to rename. Give it a display name instead.") }
+    for at in found {
+        let u = entry_of(line_from(record, at)) else continue
         let id = read_uuid(u.uuid) else continue
         var m = try load_user(ctx, id, u.name)
         m.nodes = renamed(m.nodes, from, to)
@@ -928,29 +929,29 @@ const TOO_MUCH: str = "That's too much for a link. Use /lp export <file>, then o
 
 fn open_editor(c: mut Call) ! Stop {
     try c.allow("editor")
-    let s = try load_state(c.ctx)
-    var lines = session_lines(s, VERSION)
+    let (groups, revision) = try stored_state(c.ctx)
+    var text = "{SESSION}\nserver\t{revision}\t{VERSION}\n".to_bytes()
+    text.extend(groups)
     var seen = Set<String>()
     var count: usize = 0
     for online in try c.ctx.server_players() {
         if count >= EDITOR_USERS { break }
         let id = Uuid { most: online.uuid_most, least: online.uuid_least }
-        try push_user(c.ctx, mut lines, id, try c.ctx.player_name(Player { raw: online.player }))
+        try push_user(c.ctx, mut text, id, try c.ctx.player_name(Player { raw: online.player }))
         seen.insert(uuid_text(id))
         count += 1
     }
-    var left: usize = 0
-    for line in try index_lines(c.ctx) {
-        if seen.contains(line[..36]) { continue }
-        if count >= EDITOR_USERS {
-            left += 1
-            continue
-        }
+    let (known, total) = try index_head(c.ctx, EDITOR_USERS)
+    var left = total
+    for line in known {
+        if seen.contains(line[..36]) { left -= 1 }
+        if seen.contains(line[..36]) or count >= EDITOR_USERS { continue }
+        left -= 1
         let id = read_uuid(line[..36]) else continue
-        try push_user(c.ctx, mut lines, id, "")
+        try push_user(c.ctx, mut text, id, "")
         count += 1
     }
-    let code = pack(lines) else fail Stop.Say(TOO_MUCH)
+    let code = pack(text) else fail Stop.Say(TOO_MUCH)
     let url = (try Config.get(c.ctx)).editor_url
     let link = "{url}#{code}"
     var l = Line.new()
@@ -989,10 +990,10 @@ fn open_editor(c: mut Call) ! Stop {
     }
 }
 
-fn push_user(ctx: GlobalCtx, lines: mut List<String>, id: Uuid, name: String) ! Stop {
-    let u = try load_user(ctx, id, name)
-    lines.push("user\t{u.uuid}\t{u.name}")
-    for n in u.nodes { lines.push(short_line(n)) }
+fn push_user(ctx: GlobalCtx, text: mut List<u8>, id: Uuid, name: String) ! Stop {
+    let (stored, nodes) = try stored_user(ctx, id)
+    text.extend("user\t{uuid_text(id)}\t{if name.is_empty() { stored } else { name.copy() }}\n".to_bytes())
+    text.extend(nodes)
 }
 
 fn apply_edits(c: mut Call) ! Stop {
@@ -1027,6 +1028,8 @@ pub struct Import {
     pub running: bool = false
     /// Whether the text has been unpacked and its first line checked.
     pub ready: bool = false
+    /// The text is still compressed.
+    pub packed: bool = false
     pub at: i32 = 0
     pub cursor: String = ""
     pub changed: i32 = 0
@@ -1086,7 +1089,7 @@ fn edited(ctx: GlobalCtx, edits: List<UserEdit>) -> List<User> ! Stop {
         let id = read_uuid(e.uuid) else continue
         var u = try load_user(ctx, id, "")
         if u.name.is_empty() or not e.name.is_empty() { u.name = e.name.copy() }
-        var open = Editing.of(e.uuid, u.nodes.copy())
+        var open = Editing.of(e.uuid, u.nodes.copy(), keys_of(e.lines))
         for line in e.lines { _ = try open.run(if is_short(line) { spelled_out(line) } else { fields_of(line) }) }
         u.nodes = finished(open)
         users.push(u)
@@ -1136,11 +1139,17 @@ fn import_next(ctx: GlobalCtx, job: mut Import) ! Stop {
         }
         // A code is far shorter than what it holds.
         if end - HEADER > 100000 { fail Stop.Say(NOT_CHANGES) }
-        let code = String.from_utf8(record[HEADER..end]) else fail Stop.Say(NOT_CHANGES)
-        let text = try unpack_text(code)
-        if not text.starts_with(CHANGES) { fail Stop.Say(NOT_CHANGES) }
+        try write_text(ctx, try decoded(record[HEADER..end]))
+        job.packed = true
+        return
+    }
+    if job.packed {
+        job.packed = false
+        let mark = CHANGES.to_bytes()
+        let text = try inflated(record[HEADER..end])
+        if text.len() < mark.len() or text[..mark.len()] != mark { fail Stop.Say(NOT_CHANGES) }
         job.at = i32.wrap(mark.len())
-        try write_text(ctx, text.to_bytes())
+        try write_text(ctx, text)
         return
     }
     let (lines, next) = try lines_at(record, HEADER + usize.wrap(job.at), end, BATCH)

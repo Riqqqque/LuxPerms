@@ -1,6 +1,6 @@
 // Checks the editor's codes and changes without a server.
 import model.{Group, Node, PERMISSION, State, state_text}
-import editor.{CHANGES, Cursor, UserEdit, apply, Editing, export_lines, lines_at, pack, unpack, valid_uuid}
+import editor.{CHANGES, Cursor, UserEdit, apply, Editing, export_lines, lines_at, pack, unpack, valid_uuid, keys_of}
 
 fn check(passed: bool, what: String) {
     if not passed { panic("FAIL {what}") }
@@ -22,7 +22,7 @@ fn main() {
     s.groups.insert("default", Group { name: "default" })
     let changes: List<String> = [CHANGES, "create\tmod", "update\tmod\t10\tModerator", "group\tmod", "add\tpermission\tkick.*\ttrue\t0\t\t0",
         "add\tparent\tdefault\ttrue\t0\t\t0", "track\tstaff\tdefault,mod", "user\t{id}\tAlex", "add\tparent\tmod\ttrue\t0\t\t0"]
-    let code = pack(changes) ?? String()
+    let code = pack(changes.join("\n").to_bytes()) ?? String()
     let lines = opened(code)
     check(lines.len() == changes.len() - 1, "code round trip")
     check(opened("/lp applyedits {code}").len() == lines.len(), "whole command accepted")
@@ -49,7 +49,7 @@ fn main() {
     let brief: List<String> = ["create\tbrief", "group\tbrief", "+a.b", "-c.d", "+a.b", "remove\tpermission\tc.d\tfalse\t0\t\t0"]
     check(run(mut s, brief) == "4/0" and state_text(s).contains("+a.b"), "short lines")
     check(run(mut copy, ["group\tmod", "+"]) == "invalid permission", "an empty short line is refused")
-    var open = Editing.of("mod", [Node { kind: PERMISSION, key: "a" }])
+    var open = Editing.of("mod", [Node { kind: PERMISSION, key: "a" }], keys_of(["-a", "+b", "remove\tpermission\ta\ttrue\t0\t\t0"]))
     check(match open.run(["clear"]) { ok(v) => v, err(_) => false } and match open.run(["clear"]) { ok(v) => not v, err(_) => false }, "clear")
     let line: List<String> = ["add", "permission", "a", "true", "0", "", "0"]
     check(match open.run(line) { ok(v) => v, err(_) => false } and match open.run(line) { ok(v) => not v, err(_) => false }, "adding twice changes once")
