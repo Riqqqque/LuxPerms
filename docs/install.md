@@ -4,16 +4,28 @@ You need the Calcite nightly of 2026-12-21 or later, on Minecraft Java 26.4.1. P
 
 1. Stop the server and back up its folder.
 2. Put `luxperms.calcite` in `plugins/`.
-3. Add this to `plugins/capabilities.toml`, keeping what other plugins have there:
+3. Add this to `calcite.properties`. If the setting is already there, add `,luxperms` to it.
 
-   ```toml
-   [plugins.luxperms]
-   grant = ["providers"]
+   ```properties
+   trusted-plugins=luxperms
    ```
 
 4. Start the server and run `/lp info`.
 
-Calcite asks one plugin about permissions, and `providers` is the server owner's word that LuxPerms may be it. Without it the plugin loads, `/lp info` says `Deciding Permissions: OFF`, and the game's own rules apply. Only one permission plugin can do this at a time.
+Calcite asks one plugin about permissions, and this is the server owner's word that LuxPerms may be it. Without it the plugin loads, `/lp info` says `Deciding Permissions: OFF`, and the game's own rules apply. Only one permission plugin can do this at a time.
+
+## Native or sandboxed
+
+The file holds native builds for Windows and Linux on x64, and a WebAssembly build that Calcite runs in a sandbox. `trusted-plugins` picks the native one where it can, and native code runs without a sandbox, so only use a file from this project or one you built.
+
+To keep the sandbox, leave `trusted-plugins` alone and put this in `plugins/capabilities.toml` instead:
+
+```toml
+[plugins.luxperms]
+grant = ["providers"]
+```
+
+There's a catch. If the whole server freezes for 50 ms during a permission check, Calcite shuts a sandboxed plugin down until you restart it, and the game's own rules apply until then. A native one carries on. Busy or shared machines freeze like that now and then.
 
 ## Who can use it
 
@@ -47,4 +59,4 @@ An import replaces the settings of every group and user in the file. Groups and 
 
 ## Updating and removing
 
-Replace `luxperms.calcite` and restart. To remove the plugin, delete the file and its entry in `capabilities.toml`. The game's own rules apply again.
+Replace `luxperms.calcite` and restart. To remove the plugin, delete the file and take `luxperms` out of `trusted-plugins`. The game's own rules apply again.

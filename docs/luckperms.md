@@ -7,7 +7,7 @@
 
 Groups, weights, display names, inheritance, tracks, prefixes, suffixes, meta, worlds and expiry times all come over. The worlds `world`, `world_nether` and `world_the_end` become `overworld`, `the_nether` and `the_end`.
 
-Permission names belong to the plugins that check them. Bukkit names such as `bukkit.command.kick` or `essentials.home` do nothing on Calcite unless a plugin there uses the same ones. Vanilla commands are `minecraft.command.<name>` on both.
+Permission names belong to the plugins that check them. Bukkit names such as `bukkit.command.kick` do nothing on Calcite unless a plugin there uses the same ones. The import changes `essentials.` permissions to the names [Calcentials](calcentials.md) uses. Vanilla commands are `minecraft.command.<name>` on both.
 
 ## What's different
 

@@ -111,9 +111,8 @@ fn start(ctx: GlobalCtx) ! AbiError {
         try ctx.log(LOG_LEVEL_INFO, "LuxPerms ready with {s.groups.len()} groups and {s.tracks.len()} tracks.")
         return
     }
-    try ctx.log(LOG_LEVEL_WARN, "LuxPerms isn't deciding permissions yet. Add these two lines to plugins/capabilities.toml, then restart the server:")
-    try ctx.log(LOG_LEVEL_WARN, "[plugins.luxperms]")
-    try ctx.log(LOG_LEVEL_WARN, "grant = [\"providers\"]")
+    try ctx.log(LOG_LEVEL_WARN, "LuxPerms isn't deciding permissions yet. Add this line to calcite.properties, then restart the server:")
+    try ctx.log(LOG_LEVEL_WARN, "trusted-plugins=luxperms")
 }
 
 @on("server_started")

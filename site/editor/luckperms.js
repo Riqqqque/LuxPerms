@@ -1,6 +1,7 @@
 // Reads what `/lp export` writes on a server with LuckPerms, as JSON, into the editor's state.
 // It all happens in the browser.
-import { newGroup, node, problem, put, validName } from "./format.js"
+import { fromEssentials } from "./calcentials.js"
+import { newGroup, node, problem, put, slot, validName } from "./format.js"
 
 const WORLDS = { world: "overworld", world_nether: "the_nether", world_the_end: "the_end" }
 
@@ -24,6 +25,8 @@ export function importLuckPerms(data, s, now = Date.now() / 1000) {
   const skipped = new Map()
   const skip = why => skipped.set(why, (skipped.get(why) ?? 0) + 1)
   let settings = 0
+  let renamed = 0
+  let kept = 0
 
   function fill(holder, nodes) {
     for (const raw of nodes ?? []) {
@@ -45,10 +48,21 @@ export function importLuckPerms(data, s, now = Date.now() / 1000) {
       else if ((type === "prefix" || type === "suffix") && b !== undefined && /^-?\d+$/.test(a)) made = on && [type, "", b, parseInt(a)]
       else if (type === "meta" && b !== undefined) made = on && ["meta", a.toLowerCase(), b]
       else made = ["permission", key.toLowerCase(), String(on)]
+      let part = false
+      if (made && made[0] === "permission" && made[1].startsWith("essentials.")) {
+        const now = fromEssentials(made[1])
+        // Turning one part off mustn't turn off everything the new name covers.
+        if (now && (now.main || on)) {
+          made[1] = now.name
+          part = !now.main
+          renamed++
+        } else kept++
+      }
       if (!made) { skip("groups, prefixes or meta set to false"); continue }
       for (const world of worlds) {
         const n = node(made[0], made[1], made[2], made[3], world, expiry)
         if (problem(n)) { skip("settings with names or text LuxPerms can't store"); continue }
+        if (part && holder.nodes.some(o => slot(o) === slot(n))) continue
         put(holder.nodes, n)
         settings++
       }
@@ -90,5 +104,5 @@ export function importLuckPerms(data, s, now = Date.now() / 1000) {
     s.tracks = [...s.tracks.filter(o => o.name !== name), { name, groups: list }]
     tracks++
   }
-  return { groups: groups.length, users, tracks, settings, skipped: [...skipped].map(([why, n]) => `${n} ${why}`) }
+  return { groups: groups.length, users, tracks, settings, renamed, kept, skipped: [...skipped].map(([why, n]) => `${n} ${why}`) }
 }

@@ -236,7 +236,7 @@ fn info(c: mut Call) ! Stop {
     c.say(n)
     if not (try c.ctx.has_capability(CAP_PROVIDERS)) {
         var w = Line.new()
-        w.span("Add grant = [\"providers\"] under [plugins.luxperms] in plugins/capabilities.toml, then restart.", "red")
+        w.span("Add trusted-plugins=luxperms to calcite.properties, then restart.", "red")
         c.say(w)
     }
 }
@@ -1347,7 +1347,7 @@ fn options(ctx: GlobalCtx, source: Source, w: List<String>, operator: bool) -> L
         return worlds
     }
     if topic == "permission" {
-        if n == 5 { return if action == "set" or action == "settemp" or action == "check" { common_nodes() } else { try set_nodes(ctx, is_user, w[1]) } }
+        if n == 5 { return if action == "set" or action == "settemp" or action == "check" { common_nodes(w[4]) } else { try set_nodes(ctx, is_user, w[1]) } }
         if n == 6 and (action == "set" or action == "settemp") { return ["true", "false"] }
         if n == 7 and action == "settemp" { return ["1h", "1d", "7d", "30d"] }
         return worlds
@@ -1355,8 +1355,16 @@ fn options(ctx: GlobalCtx, source: Source, w: List<String>, operator: bool) -> L
     return if n == 5 and action.ends_with("fix") { ["10", "50", "100"] } else { List<String>() }
 }
 
-fn common_nodes() -> List<String> {
-    var out: List<String> = ["*", "luxperms.*", "luxperms.editor", "luxperms.use", "minecraft.command.*"]
+/// Every permission of Calcentials, as site/editor/calcentials.js has them.
+const CALCENTIALS: str = "home home.others sethome sethome.others delhome.others sethome.unlimited warp warp.others warpinfo setwarp spawn spawn.others setspawn back back.others tpself tpa tpaall tptoggle.others tpr settpr tpoffline teleport.bypass reply mail mail.sendall mail.clearall ignore msgtoggle msgtoggle.others socialspy socialspy.others helpop helpop.receive heal heal.others feed feed.others broadcast broadcastworld afk afk.others afk.kickexempt god god.others fly fly.others speed speed.others speed.bypass repair motd rules kit kit.others kitreset kitreset.others createkit delkit top bottom ping seen whois playtime near getpos getpos.others compass depth suicide lightning mute tempban kickall jail setjail jail.exempt jump balance balance.others pay paytoggle.others baltop eco worth sell setworth import"
+
+fn common_nodes(typed: String) -> List<String> {
+    if typed.starts_with("calcentials.") {
+        var all: List<String> = ["calcentials.*"]
+        for name in CALCENTIALS.split(" ") { all.push("calcentials.{name}") }
+        return all
+    }
+    var out: List<String> = ["*", "luxperms.*", "luxperms.editor", "luxperms.use", "calcentials.*", "minecraft.command.*"]
     for name in ["ban", "difficulty", "effect", "enchant", "gamemode", "gamerule", "give", "kick", "kill", "list", "me", "msg", "op", "pardon", "say", "seed", "setblock", "spawnpoint", "summon", "teleport", "time", "tp", "weather", "whitelist", "xp"] {
         out.push("minecraft.command.{name}")
     }

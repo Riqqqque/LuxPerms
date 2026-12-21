@@ -73,9 +73,23 @@ const admin = s.groups.find(g => g.name === "admin")
 assert.deepEqual([admin.weight, admin.display], [100, "The Boss"])
 assert.deepEqual(admin.nodes, [node("parent", "default"), node("prefix", "", "&4[A.B] ", 100), node("meta", "homes", "5"),
   node("permission", "fly", "false", 0, "overworld"), node("permission", "fly", "false", 0, "the_nether"), node("permission", "temp", "true", 0, "", 2000000000)])
-assert.equal(s.groups[0].nodes[0].key, "essentials.home")
+assert.equal(s.groups[0].nodes[0].key, "calcentials.home")
 assert.deepEqual(s.users.map(u => u.name), ["Alex"])
 assert.deepEqual(s.tracks, [{ name: "staff", groups: ["default", "admin"] }])
 assert.deepEqual(report.skipped.sort(), ["1 expired settings", "1 parents that don't exist", "1 regex permissions", "1 settings limited by server"])
 assert.ok(changes(emptyState(), s).text.startsWith(CHANGES))
+
+const old = pairs => {
+  const s = emptyState()
+  const nodes = Object.entries(pairs).map(([key, value]) => ({ key: "essentials." + key, value }))
+  const { renamed, kept } = importLuckPerms({ groups: { default: { nodes } } }, s)
+  return [Object.fromEntries(s.groups[0].nodes.map(n => [n.key, n.value])), renamed, kept]
+}
+assert.deepEqual(old({ "warp.otherplayers": true, "kits.vip": true, "*": false, "home.*": true }),
+  [{ "calcentials.warp.others": "true", "calcentials.kits.vip": "true", "calcentials.*": "false", "calcentials.home.*": "true" }, 4, 0])
+assert.deepEqual(old({ nick: true, "sethome.multiple.vip": true }), [{ "essentials.nick": "true", "essentials.sethome.multiple.vip": "true" }, 0, 2])
+// `tpa` decides, whatever the parts it now covers say.
+assert.deepEqual(old({ tpa: false, tpaccept: true })[0], { "calcentials.tpa": "false" })
+assert.deepEqual(old({ tpaccept: true, tpa: false })[0], { "calcentials.tpa": "false" })
+assert.deepEqual(old({ tpa: true, tpauto: false }), [{ "calcentials.tpa": "true", "essentials.tpauto": "false" }, 1, 1])
 console.log("site ok")

@@ -38,7 +38,7 @@ You need:
 python tools/build.py --calcite ../calcite --server path/to/calcite
 ```
 
-It checks formatting, runs the unit tests and writes `dist/luxperms.calcite`. `--calcite` is only needed the first time. `python tools/build.py --format` formats the code.
+It checks formatting, runs the unit tests and writes `dist/luxperms.calcite`, with a native build for your system and a WebAssembly one. `--calcite` is only needed the first time. `python tools/build.py --format` formats the code.
 
 ## Live tests
 
@@ -46,7 +46,7 @@ It checks formatting, runs the unit tests and writes `dist/luxperms.calcite`. `-
 python tests/live.py --server path/to/calcite --accept-eula
 ```
 
-Each suite starts a throwaway server under `build/`, on your computer only, and joins it with small test clients. `--accept-eula` means you agree to the [Minecraft EULA](https://aka.ms/MinecraftEULA) for those servers. Name suites to run only some: `permissions`, `staff`, `saved`, `editor`, `ungranted` and `load`.
+Each suite starts a throwaway server under `build/`, on your computer only, and joins it with small test clients. `--accept-eula` means you agree to the [Minecraft EULA](https://aka.ms/MinecraftEULA) for those servers. Name suites to run only some: `permissions`, `staff`, `saved`, `editor`, `ungranted`, `load` and `calcentials`. The last one needs `--calcentials` and a [Calcentials release](https://github.com/TrygveDev/calcentials/releases). Set `LUX_WASM=1` to test the WebAssembly build.
 
 ## Things to know
 

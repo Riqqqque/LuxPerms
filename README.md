@@ -19,15 +19,15 @@ Permissions for [Calcite](https://github.com/ellipog/calcite) servers. Put playe
 - **Wildcards** such as `minecraft.command.*`, and shorthand such as `homes.{set,delete}`.
 - **A web editor** that needs no account, no open port and no server of ours. Your permissions travel inside the link itself.
 - **Import** from LuckPerms, with a list of anything that didn't fit.
+- **Works with [Calcentials](docs/calcentials.md)**, down to renaming your old EssentialsX permissions.
 
 ## Install
 
 1. Get `luxperms.calcite`. There's no release yet, so open the newest [Checks run](https://github.com/Riqqqque/LuxPerms/actions/workflows/checks.yml?query=branch%3Amain+is%3Asuccess), download **luxperms** at the bottom (GitHub asks you to sign in) and unzip it. You can also [build it](CONTRIBUTING.md#the-plugin). Put it in your server's `plugins/` folder.
-2. Add this to `plugins/capabilities.toml`, which you can create if it isn't there. It lets LuxPerms answer permission checks.
+2. Add this to `calcite.properties`. If the setting is already there, add `,luxperms` to it. It lets LuxPerms answer permission checks and run at full speed.
 
-   ```toml
-   [plugins.luxperms]
-   grant = ["providers"]
+   ```properties
+   trusted-plugins=luxperms
    ```
 
 3. Restart the server and run `/lp info`. It should say `Deciding Permissions: ON`.
@@ -55,11 +55,12 @@ If a player can or can't do something and you don't know why, ask:
 
 | | |
 | --- | --- |
-| [Installing](docs/install.md) | The grant, settings, backups and large servers |
+| [Installing](docs/install.md) | Trusting it, settings, backups and large servers |
 | [Commands](docs/commands.md) | Every command, and the permission for each |
 | [How permissions are decided](docs/permissions.md) | Inheritance, weights, wildcards, worlds and expiry |
 | [Web editor](docs/editor.md) | Using it, what it sends, and hosting your own |
 | [Moving from LuckPerms](docs/luckperms.md) | Importing, and what's different |
+| [Using it with Calcentials](docs/calcentials.md) | Homes, kits, warps and chat |
 | [Troubleshooting](docs/troubleshooting.md) | When something doesn't work |
 | [For plugin developers](docs/api.md) | Checking permissions, and reading groups and prefixes |
 | [Editor format](docs/format.md) | What the plugin and the editor exchange |

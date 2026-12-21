@@ -1,3 +1,4 @@
+import { NODES as CALCENTIALS } from "./calcentials.js"
 import { changes, duration, emptyState, inherits, newGroup, node, pack, problem, put, read, removeGroup, slot, unpack, validName } from "./format.js"
 import { importLuckPerms, isLuckPerms } from "./luckperms.js"
 
@@ -131,6 +132,8 @@ async function openFile(file) {
     el("p", {}, `Read ${report.groups} groups, ${report.tracks} tracks and ${report.users} users with ${report.settings} settings.`),
     report.skipped.length > 0 && el("p", {}, "LuxPerms has no match for these, so they were left out:"),
     report.skipped.length > 0 && el("ul", {}, report.skipped.map(s => el("li", {}, s))),
+    report.renamed > 0 && el("p", {}, `Changed ${report.renamed} EssentialsX permissions to the names Calcentials uses.`),
+    report.kept > 0 && el("p", {}, `${report.kept} more have no match in Calcentials and kept their old names. Search for essentials to find them.`),
     el("p", {}, "Look it over, then press Save."),
   ], [["Close", null, true]])
 }
@@ -491,7 +494,7 @@ async function save() {
 
 // --- start ---------------------------------------------------------------------------------------
 
-$("nodes").append(...["*", "minecraft.command.*", ...COMMANDS.map(c => `minecraft.command.${c}`), "luxperms.*", ...["use", "info", "editor", "applyedits", "import", "export", "log", "search", "user.*", "group.*", "track.*", "user.parent.*", "user.permission.*"].map(n => `luxperms.${n}`)].map(value => el("option", { value })))
+$("nodes").append(...["*", "minecraft.command.*", ...COMMANDS.map(c => `minecraft.command.${c}`), "luxperms.*", ...["use", "info", "editor", "applyedits", "import", "export", "log", "search", "user.*", "group.*", "track.*", "user.parent.*", "user.permission.*"].map(n => `luxperms.${n}`), "calcentials.*", ...CALCENTIALS.map(n => `calcentials.${n}`)].map(value => el("option", { value })))
 $("search").oninput = renderList
 $("undo").onclick = () => travel(past, future)
 $("redo").onclick = () => travel(future, past)

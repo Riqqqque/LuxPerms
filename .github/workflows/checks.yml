@@ -17,7 +17,31 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: node tests/site_test.mjs
+  windows:
+    runs-on: windows-2025
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          repository: ellipog/calcite
+          ref: ${{ env.COMMIT }}
+          path: build/calcite
+          sparse-checkout: plugins/sdk
+      - name: Get Calx
+        shell: pwsh
+        run: |
+          $env:CALX_NO_MODIFY_PATH = '1'
+          irm https://calxlang.com/install.ps1 | iex
+          Join-Path $env:USERPROFILE '.calx\bin' | Out-File -Append -Encoding utf8 $env:GITHUB_PATH
+      - run: python tools/build.py --calcite build/calcite --native-only
+      - uses: actions/upload-artifact@v4
+        with:
+          name: native-windows-x64
+          path: dist/windows-x64.dll
+          if-no-files-found: error
   plugin:
+    needs: windows
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -41,8 +65,17 @@ jobs:
           sudo apt-get install -y -qq clang lld
           echo "$PWD/calx/bin" >> "$GITHUB_PATH"
           echo "SERVER=$PWD/$(find . -type f -name calcite -perm -u+x | head -1)" >> "$GITHUB_ENV"
-      - run: python tools/build.py --calcite build/calcite --server "$SERVER"
-      - run: python tests/live.py --server "$SERVER" --accept-eula
+          gh release download v0.3.1 -R TrygveDev/calcentials -p calcentials.calcite
+          echo "799a7064bccf0dfb152cbf544c838935a90cdaf2fd280546166e5cd9f0c041c5  calcentials.calcite" | sha256sum -c
+      - uses: actions/download-artifact@v4
+        with:
+          name: native-windows-x64
+          path: build/native
+      - run: python tools/build.py --calcite build/calcite --server "$SERVER" --native-dir build/native
+      - run: python tests/live.py --server "$SERVER" --accept-eula --calcentials build/tools/calcentials.calcite
+      - run: python tests/live.py --server "$SERVER" --accept-eula permissions editor load
+        env:
+          LUX_WASM: 1
       - uses: actions/upload-artifact@v4
         with:
           name: luxperms

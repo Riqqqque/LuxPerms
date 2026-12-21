@@ -1,13 +1,15 @@
-"""Build dist/luxperms.calcite, a portable WebAssembly plugin archive.
+"""Build dist/luxperms.calcite: a native library for this system and a portable WebAssembly build.
 
     python tools/build.py --calcite ../calcite --server ../calcite/calcite.exe
 
 --calcite is a Git checkout of ellipog/calcite, read for the pinned plugin SDK. It's only needed the
 first time. --server is a Calcite server, which packs the archive and checks its manifest.
+--native-dir adds libraries built on other systems with --native-only.
 """
 import argparse
 import io
 import os
+import platform
 from pathlib import Path
 import shutil
 import subprocess
@@ -33,7 +35,13 @@ def fetch_sdk(checkout):
         archive.extractall(ROOT / "sdk")
 
 
-def build(calx, server, format_only):
+def library():
+    """What Calcite calls a native library for this system."""
+    system, ending = {"Windows": ("windows", "dll"), "Linux": ("linux", "so"), "Darwin": ("macos", "dylib")}[platform.system()]
+    return f"{system}-{'arm64' if platform.machine().lower() in ('arm64', 'aarch64') else 'x64'}.{ending}"
+
+
+def build(calx, server, format_only, native_only, native_dir):
     source = ROOT / "src"
 
     def run(*args, cwd):
@@ -55,7 +63,19 @@ def build(calx, server, format_only):
             shutil.copyfile(ROOT / "tests" / f"{test}.calx", src / f"{test}.calx")
             run(calx, "run", f"{test}.calx", cwd=src)
         bundle = work / "luxperms"
-        bundle.mkdir()
+        (bundle / "native").mkdir(parents=True)
+        out = src / library()
+        cpu = ["--cpu", "x86-64-v2"] if "x64" in out.name else []
+        run(calx, "build", "--release", "--plugin", "--plugin-interrupt", "--safe-only", *cpu, "luxperms.calx", "-o", out, cwd=src)
+        dist = ROOT / "dist"
+        dist.mkdir(exist_ok=True)
+        if native_only:
+            shutil.copyfile(out, dist / out.name)
+            print(dist / out.name)
+            return
+        for lib in sorted(native_dir.iterdir()) if native_dir else ():
+            shutil.copyfile(lib, bundle / "native" / lib.name)
+        shutil.copyfile(out, bundle / "native" / out.name)
         shutil.copyfile(ROOT / "plugin.toml", bundle / "plugin.toml")
         run(calx, "build", "--release", "--target", "wasm32", "--safe-only", "luxperms.calx",
             "-o", bundle / "plugin.wasm", cwd=src)
@@ -65,10 +85,8 @@ def build(calx, server, format_only):
         run(server, "--pack-plugin", "luxperms", cwd=work)
         archive = work / "luxperms.calcite"
         with zipfile.ZipFile(archive) as packed:
-            if sorted(packed.namelist()) != ["plugin.toml", "plugin.wasm"]:
+            if sorted(packed.namelist()) != sorted(["plugin.toml", "plugin.wasm", *(f"native/{f.name}" for f in (bundle / "native").iterdir())]):
                 raise SystemExit("Unexpected files in the archive")
-        dist = ROOT / "dist"
-        dist.mkdir(exist_ok=True)
         shutil.copyfile(archive, dist / archive.name)
         print(dist / archive.name)
 
@@ -78,10 +96,12 @@ if __name__ == "__main__":
     parser.add_argument("--calcite", type=Path, help="Git checkout of ellipog/calcite")
     parser.add_argument("--server", type=Path, help="Calcite server executable")
     parser.add_argument("--calx", default=os.environ.get("CALX", "calx"), help="Calx compiler")
+    parser.add_argument("--native-only", action="store_true", help="Only write this system's library to dist/")
+    parser.add_argument("--native-dir", type=Path, help="Folder of libraries built on other systems")
     parser.add_argument("--format", action="store_true", help="Format the sources and stop")
     args = parser.parse_args()
     if not (ROOT / "sdk" / "calcite.calx").exists():
         if not args.calcite:
             parser.error("--calcite is needed once, to fetch the plugin SDK")
         fetch_sdk(args.calcite.resolve())
-    build(args.calx, args.server and args.server.resolve(), args.format)
+    build(args.calx, args.server and args.server.resolve(), args.format, args.native_only, args.native_dir and args.native_dir.resolve())

@@ -1,6 +1,6 @@
 # Troubleshooting
 
-**`/lp info` says `Deciding Permissions: OFF`.** Add the grant from [Installing](install.md) and restart. If it's there, another plugin is already answering permission checks.
+**`/lp info` says `Deciding Permissions: OFF`.** Add the line from [Installing](install.md) and restart. If it's there, another plugin is already answering permission checks.
 
 **A player can't do something they should.** Run `/lp user <name> permission check <node>`. If it says `not set`, nothing gives them that name. Check its spelling, and which name the plugin or command really uses.
 
@@ -14,6 +14,6 @@
 
 **It says the groups would hold too many settings.** Use wildcards, or raise the limit as [Large servers](install.md#large-servers) explains.
 
-**The server disabled the plugin after 5 faults.** The game's own rules apply until you restart. Please [report it](https://github.com/Riqqqque/LuxPerms/issues/new/choose) with the lines about `luxperms` from the log. If it says `ran past its budget`, your groups are large for the server's processor, and wildcards in place of long lists help.
+**The server disabled the plugin after 5 faults.** The game's own rules apply until you restart. If the log says `wasm epoch deadline reached`, the server froze for a moment, and [running it native](install.md#native-or-sandboxed) avoids that. Otherwise, please [report it](https://github.com/Riqqqque/LuxPerms/issues/new/choose) with the lines about `luxperms` from the log. If it says `ran past its budget`, your groups are large for the server's processor, and wildcards in place of long lists help.
 
 **I locked myself out.** The console can run every `/lp` command. `lp user <name> clear` removes everything set for you.

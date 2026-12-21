@@ -251,9 +251,9 @@ def editor(args):
 def ungranted(args):
     """The plugin still loads, and says what to add, before the owner grants `providers`."""
     with Server(args.server, args.plugin, ops=[ADMIN], granted=False) as s:
-        s.expect('grant = ["providers"]')
+        s.expect("trusted-plugins=luxperms")
         a, p = Client(s.port, ADMIN).join(), Client(s.port, PLAYER).join()
-        check("OFF" in " ".join(a.run("lp info", "capabilities.toml")), "info says it isn't deciding permissions")
+        check("OFF" in " ".join(a.run("lp info", "trusted-plugins")), "info says it isn't deciding permissions")
         check(a.can("gamemode") and not p.can("gamemode"), "vanilla rules still apply")
         a.run("lp creategroup mod", "Created")
         check("command.unknown.command" in " ".join(p.run("lp info")), "players can't use /lp")
@@ -285,12 +285,72 @@ def load(args):
         healthy(s)
 
 
-SUITES = {f.__name__: f for f in (permissions, staff, saved, editor, ungranted, load)}
+def calcentials(args):
+    """Calcentials' commands, kits, warps and AFK prefix. Needs --calcentials."""
+    if not args.calcentials:
+        print("  skipped, since there's no --calcentials")
+        return
+    grants = ["commands", "events", "persistence", "world_write", "console", "files", "messaging", "virtual", "moderation"]
+    config = ('max_homes = 1\nkit_permissions = true\nwarp_permissions = true\nkit_cooldown_seconds = 0\nfirst_join_kit = ""\n'
+              'afk_prefix = "<gray>[AFK] "\nkits = ["starter minecraft:bread 1"]\n')
+    with Server(args.server, args.plugin, ops=[ADMIN], others=[("calcentials", args.calcentials, grants, config)]) as s:
+        a, p = Client(s.port, ADMIN).join(), Client(s.port, PLAYER).join()
+        p.settle(1)
+        unknown = "command.unknown.command"
+        p.run("sethome one", "Home one set")
+        p.run("sethome two", "only have 1 home")
+        check(p.can("home") and not p.can("heal"), "its defaults hold where nothing is set")
+        p.run("heal", unknown)
+        a.run("setwarp hub", "Warp hub set")
+        p.run("warp hub", "can't use the hub warp")
+        p.run("kit starter", "can't use the starter kit")
+        a.run("lp creategroup vip 10", "Created")
+        for name in ("heal", "kits.starter", "warps.hub", "sethome.unlimited", "helpop.receive"):
+            a.run(f"lp group vip permission set calcentials.{name}", "Set")
+        a.run("lp group vip permission set calcentials.getpos false", "Set")
+        a.run('lp group vip meta setprefix "&c[VIP] "', "Set prefix")
+        a.run(f"lp user {PLAYER} parent add vip", "Added")
+        p.settle(1)
+        p.run("heal", "been healed")
+        p.run(f"heal {ADMIN}", "only do that to yourself")
+        check(p.can("heal") and not p.can("getpos"), "a group opens and closes its commands")
+        p.run("getpos", unknown)
+        p.run("kit starter", "your starter kit")
+        p.run("warps", "hub")
+        p.run("warp hub", "Warping to hub")
+        check(True, "kits and warps with a permission of their own open")
+        p.run("sethome two", "Home two set")
+        check(True, "a permission lifts the limit on homes")
+        o = Client(s.port, OTHER).join()
+        o.settle(1)
+        o.run("helpop please help", "")
+        p.settle()
+        check(any("please help" in line for line in p.chat), "staff permissions work for messages")
+        seen = len(o.info)
+        p.run("afk", "now AFK")
+        o.settle()
+        shown = o.info[seen:]
+        check(-1 < shown.find(b"[AFK] ") < shown.find(b"[VIP] "), "its AFK mark goes in front of the group's prefix")
+        a.run("lp group vip permission set calcentials.heal.others", "Set")
+        p.settle(1)
+        p.run(f"heal {ADMIN}", f"Healed {ADMIN}")
+        a.run("lp group vip permission set calcentials.* false", "Set")
+        p.settle(1)
+        p.run("home", unknown)
+        p.run("heal", "been healed")
+        check(True, "a wildcard closes the rest, and exact names stay open")
+        check("vip permission set calcentials.kits" not in a.complete("lp group vip permission set calcentials.ho")
+              and "vip permission set calcentials.home.others" in a.complete("lp group vip permission set calcentials.ho"), "its permissions complete", a.suggestions)
+        healthy(s)
+
+
+SUITES = {f.__name__: f for f in (permissions, staff, saved, editor, ungranted, load, calcentials)}
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--server", required=True, type=Path, help="Calcite server executable")
     parser.add_argument("--plugin", type=Path, default=ROOT / "dist/luxperms.calcite")
+    parser.add_argument("--calcentials", type=Path, help="calcentials.calcite, for the suite of that name")
     parser.add_argument("--users", type=int, default=1000)
     parser.add_argument("--nodes", type=int, default=500)
     parser.add_argument("--accept-eula", action="store_true", required=True,

@@ -11,6 +11,7 @@ import time
 from client import offline_uuid
 
 ROOT = Path(__file__).resolve().parents[1]
+WASM = os.environ.get("LUX_WASM") == "1"
 PROPERTIES = """server-ip=127.0.0.1
 server-port={port}
 online-mode=false
@@ -29,7 +30,8 @@ motd=LuxPerms tests
 
 
 class Server:
-    def __init__(self, host, plugin, ops=(), granted=True, folder=None):
+    def __init__(self, host, plugin, ops=(), granted=True, folder=None, others=()):
+        """`others` has more plugins to install, each an ID, an archive, its grants and its config."""
         budget = os.environ.get("LUX_BUDGET_MS", "10")
         self.host = Path(host).resolve()
         if folder:
@@ -41,10 +43,18 @@ class Server:
             plugins.mkdir()
             shutil.copyfile(plugin, plugins / "luxperms.calcite")
             if granted:
-                (plugins / "capabilities.toml").write_text(
-                    '[plugins.luxperms]\ngrant = ["providers"]\n' + f"tick-budget-ms = {budget}\n", "utf8")
+                # LUX_WASM=1 tests the sandboxed build, which needs the grant spelled out.
+                grant = 'grant = ["providers"]\n' if WASM else ""
+                (plugins / "capabilities.toml").write_text(f"[plugins.luxperms]\n{grant}tick-budget-ms = {budget}\n", "utf8")
+            for name, archive, grants, config in others:
+                shutil.copyfile(archive, plugins / f"{name}.calcite")
+                with (plugins / "capabilities.toml").open("a", encoding="utf8") as f:
+                    f.write(f"[plugins.{name}]\ngrant = {json.dumps(grants)}\n")
+                (plugins / name).mkdir()
+                (plugins / name / "config.toml").write_text(config, "utf8")
             (self.work / "eula.txt").write_text("eula=true\n", "utf8")
-            (self.work / "calcite.properties").write_text("auto-update=off\nchunk-workers=1\nheartbeat=false\n", "utf8")
+            (self.work / "calcite.properties").write_text("auto-update=off\nchunk-workers=1\nheartbeat=false\n"
+                                                         + ("trusted-plugins=luxperms\n" if granted and not WASM else ""), "utf8")
             (self.work / "ops.json").write_text(json.dumps([
                 {"uuid": str(offline_uuid(n)), "name": n, "level": 4, "bypassesPlayerLimit": False} for n in ops]), "utf8")
             with socket.socket() as s:
