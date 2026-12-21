@@ -29,6 +29,8 @@ Calcite gives each plugin a share of every tick. If LuxPerms' share is nearly us
 - A command is refused with "Unknown command", even if the player may use it.
 - A permission that another plugin checks by itself falls back to that plugin's default. If the default is everyone, a player you denied can get through that once.
 
+If LuxPerms fails five times within a minute, Calcite turns it off until you restart. Every permission then uses its default, so none of your denials apply. The log says so, see [troubleshooting](troubleshooting.md).
+
 So don't rely on a denial alone for something that must never happen. If the other plugin has a setting that turns the feature off or limits it to operators, use that, and give the permission to those who should have it.
 
 ## The default group
