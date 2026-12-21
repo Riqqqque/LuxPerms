@@ -1,0 +1,168 @@
+// LuxPerms: groups, tracks and per-player permissions for Calcite, with a web editor.
+//
+// model.calx holds the permission rules, store.calx what's kept, commands.calx /lp, editor.calx the
+// web editor's codes and chat.calx how messages look.
+import calcite.{AbiError, CAP_PROVIDERS, CALL_KIND_PROVIDER, GlobalCtx, LOG_LEVEL_INFO, LOG_LEVEL_WARN, PERMISSION_DEFAULT_OP_LEVEL_4, PROVIDER_MODE_REPLACE, PROVIDER_PERMISSIONS, RegionCtx, Player}
+import calcite.attrs.{every, on, on_reload, plugin}
+import calcite.kit.{CommandInput, Event, Part, arg_spec, command_spec, input_of, is_command, matches_target, output, suggest, u64_le}
+import commands.{BASE, OPERATOR, FileJob, FileRead, FileWritten, Import, ImportStep, ExportStep, TellPlayer, complete, run, words}
+import service.{LuxPermsService}
+import store.{Clock, Config, History, Queue, Recompute, Shown, answer, entry_of, index_lines, is_lasting, joined, load_state, load_user, now, read_uuid, refresh_all, save_state, save_users}
+import model.{User, prune}
+import std.nbt.{Tag}
+
+@plugin(id: "luxperms", name: "LuxPerms", version: "0.1.0")
+pub struct LuxPerms {
+    config: Config
+    clock: Clock
+    history: History
+    shown: Shown
+    queue: Queue
+    provider: Provider
+    commands: Commands
+    recompute: Recompute
+    import_step: ImportStep
+    export_step: ExportStep
+    file_read: FileRead
+    file_written: FileWritten
+    tell_player: TellPlayer
+    service: LuxPermsService
+    started: Started
+    reloaded: Reloaded
+    join: Join
+    expire: Expire
+}
+
+const CLAIM: str = "luxperms:permissions"
+
+/// Answers the server's permission checks. Written out rather than with `@override`, which would
+/// stop the plugin loading where the owner hasn't granted `providers` yet.
+pub struct Provider {}
+
+impl Part for Provider {
+    fn part_target(ctx: GlobalCtx, targets: mut LinkedMap<String, u64>) ! AbiError {
+        if not (try ctx.has_capability(CAP_PROVIDERS)) { return }
+        let claim = try ctx.provider_claim(PROVIDER_PERMISSIONS, "*", PROVIDER_MODE_REPLACE, 0)
+        targets.insert(CLAIM, claim.raw)
+    }
+
+    fn part_call(token: u64, kind: u32, target: u64, data: List<u8>) -> i32? {
+        if kind != CALL_KIND_PROVIDER or not matches_target(token, CLAIM, target) or data.len() < 13 { return none }
+        let ctx = RegionCtx { token: token }
+        // An operation number, the player's handle, then the node.
+        let reply = if u64_le(data[0..4]) != 0 { 2u8 } else {
+            match answer(ctx, Player { raw: u64_le(data[4..12]) }, data[12..]) { ok(v) => v, err(e) => return some(e.code) }
+        }
+        return match output(ctx, [reply]) { ok => some(0), err(e) => some(e.code) }
+    }
+}
+
+/// `/lp` and its other names. One argument takes the rest of the line, so the console can run
+/// everything a player can.
+///
+/// Every first word is also a command of its own under `luxperms.operator`, which level 4 operators
+/// have unless a rule says otherwise. The server takes that one first, so which of the two it runs
+/// tells whether an operator is asking. A plugin that answers permission checks can't ask.
+pub struct Commands {}
+
+impl Part for Commands {
+    fn part_load(ctx: GlobalCtx) ! AbiError {
+        try ctx.permission_register_namespace("luxperms", PERMISSION_DEFAULT_OP_LEVEL_4)
+        try ctx.permission_register(BASE, PERMISSION_DEFAULT_OP_LEVEL_4)
+        try ctx.permission_register(OPERATOR, PERMISSION_DEFAULT_OP_LEVEL_4)
+    }
+
+    fn part_target(ctx: GlobalCtx, targets: mut LinkedMap<String, u64>) ! AbiError {
+        let rest = arg_spec("args", "greedy_string", LinkedMap<String, Tag>(), true)
+        for name in ["lp", "luxperms", "perms", "perm"] {
+            for word in words() {
+                let command = try ctx.command_register(command_spec([String(name), word.copy()], [rest.copy()], 0, OPERATOR, "global"))
+                targets.insert("{name} {word}", command.raw)
+            }
+            _ = try ctx.command_register(command_spec([String(name)], [rest.copy()], 0, BASE, "global"))
+        }
+    }
+
+    fn part_call(token: u64, kind: u32, target: u64, data: List<u8>) -> i32? {
+        if not is_command(kind) { return none }
+        let ok(cmd) = CommandInput.read(data) else return none
+        let ctx = GlobalCtx { token: token }
+        var first = String()
+        for word in words() {
+            if matches_target(token, "{cmd.command} {word}", target) {
+                first = word.copy()
+                break
+            }
+        }
+        if let (_, partial) = cmd.suggest {
+            let options = match complete(ctx, cmd.sender, first, partial) { ok(v) => v, err(_) => List<String>() }
+            if let err(e) = suggest(ctx, options) { return some(e.code) }
+            return some(0)
+        }
+        if let err(e) = run(ctx, cmd, first) { return some(e.code) }
+        return some(0)
+    }
+}
+
+fn start(ctx: GlobalCtx) ! AbiError {
+    let s = try load_state(ctx)
+    if s.revision == 0 { try save_state(ctx, s) } else { try refresh_all(ctx) }
+    if try ctx.has_capability(CAP_PROVIDERS) {
+        try ctx.log(LOG_LEVEL_INFO, "LuxPerms ready with {s.groups.len()} groups and {s.tracks.len()} tracks.")
+        return
+    }
+    try ctx.log(LOG_LEVEL_WARN, "LuxPerms isn't deciding permissions yet. Add these two lines to plugins/capabilities.toml, then restart the server:")
+    try ctx.log(LOG_LEVEL_WARN, "[plugins.luxperms]")
+    try ctx.log(LOG_LEVEL_WARN, "grant = [\"providers\"]")
+}
+
+@on("server_started")
+pub fn started(ctx: GlobalCtx, _e: Event) ! AbiError {
+    try start(ctx)
+}
+
+@on_reload
+pub fn reloaded(ctx: GlobalCtx, _previous: String) ! AbiError {
+    // Tasks don't survive a reload, so nothing is waiting for one.
+    try Queue().put(ctx)
+    try Import().put(ctx)
+    try FileJob().put(ctx)
+    try start(ctx)
+}
+
+@on("player_join")
+pub fn join(ctx: RegionCtx, e: Event) ! AbiError {
+    let p = e.player("player") else return
+    try joined(ctx, p)
+}
+
+/// Drops what has expired, once its time comes.
+@every(ticks: 20)
+pub fn expire(ctx: GlobalCtx) ! AbiError {
+    let next = (try Clock.of(ctx)).next
+    let at = try now(ctx)
+    if next == 0 or next > at { return }
+    var s = try load_state(ctx)
+    var changed = false
+    var groups = s.groups.copy()
+    for (name, g) in s.groups {
+        var copy = g.copy()
+        if prune(mut copy.nodes, at) {
+            groups.insert(name.copy(), copy)
+            changed = true
+        }
+    }
+    s.groups = groups
+    var due = List<User>()
+    for line in try index_lines(ctx) {
+        if is_lasting(line) { continue }
+        let u = entry_of(line) else continue
+        if u.expiry == 0 or u.expiry > at or due.len() >= 20 { continue }
+        let id = read_uuid(u.uuid) else continue
+        var user = try load_user(ctx, id, u.name)
+        _ = prune(mut user.nodes, at)
+        due.push(user)
+    }
+    try save_users(ctx, s, due)
+    if changed { try save_state(ctx, s) }
+}

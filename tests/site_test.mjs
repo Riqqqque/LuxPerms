@@ -1,0 +1,81 @@
+// Checks the web editor's code without a browser: node tests/site_test.mjs
+import assert from "node:assert/strict"
+import { CHANGES, changes, duration, emptyState, inherits, node, pack, problem, put, read, removeGroup, unpack } from "../site/editor/format.js"
+import { importLuckPerms, isLuckPerms } from "../site/editor/luckperms.js"
+
+const ID = "11111111-2222-3333-4444-555555555555"
+const session = ["luxperms-session\t1", "server\t7\t0.1.0", "group\tdefault\t0\t", "+chat.use", "-chat.color", "group\tmod\t10\tModerator",
+  "+kick.*", "node\tparent\tdefault\ttrue\t0\t\t0", "node\tprefix\t\t&c[Mod] \t10\t\t0", "node\tpermission\tfly\ttrue\t0\tthe_end\t0",
+  "track\tstaff\tdefault,mod", `user\t${ID}\tAlex`, "node\tparent\tmod\ttrue\t0\t\t0"].join("\n")
+
+const base = read(session)
+assert.equal(base.revision, 7)
+assert.deepEqual(base.groups.map(g => g.nodes.length), [2, 4])
+assert.equal(base.users[0].nodes[0].key, "mod")
+assert.equal(changes(base, structuredClone(base)).count, 0)
+
+// Codes, links and commands all open.
+const code = await pack(session)
+for (const given of [code, `https://example.com/editor/#${code}`, `/lp applyedits ${code}`, session]) assert.equal(await unpack(given), session)
+await assert.rejects(unpack(code.slice(0, 40)), /missing/)
+await assert.rejects(unpack("hello"), /missing/)
+assert.throws(() => read("luxperms-changes\t2"), /newer/)
+
+// Applying the changes to the start gives the end.
+const next = structuredClone(base)
+const mod = next.groups[1]
+put(mod.nodes, node("permission", "kick.*", "false"))
+mod.nodes = mod.nodes.filter(n => n.kind !== "prefix")
+mod.weight = 20
+next.groups.push({ name: "admin", weight: 100, display: "", nodes: [node("permission", "*"), node("parent", "mod")] })
+put(next.users[0].nodes, node("permission", "fly", "true", 0, "", 2000000000))
+next.tracks[0].groups.push("admin")
+const made = changes(base, next)
+assert.equal(made.count, 9)
+assert.deepEqual(read(made.text, base), next)
+const gone = structuredClone(next)
+removeGroup(gone, "mod")
+gone.tracks = []
+assert.deepEqual(read(changes(next, gone).text, next), gone)
+assert.ok(changes(next, gone).text.endsWith("untrack\tstaff\ndelete\tmod"))
+
+// Swapping a parent and its child removes the old link before it adds the new one.
+const swapped = structuredClone(next)
+swapped.groups[2].nodes.pop()
+swapped.groups[1].nodes.push(node("parent", "admin"))
+const lines = changes(next, swapped).text.split("\n")
+assert.ok(lines.findIndex(l => l.startsWith("remove\tparent")) < lines.findIndex(l => l.startsWith("add\tparent")))
+
+assert.ok(inherits(next, "admin", "mod") && !inherits(next, "default", "mod"))
+assert.equal(problem(node("permission", "a b")) !== "", true)
+assert.equal(problem(node("permission", "a.{b,c}")), "")
+assert.deepEqual(["1d12h", "2mo", "30", "x", "5m "].map(duration), [129600, 5184000, 0, 0, 300])
+
+// LuckPerms.
+const s = emptyState()
+const data = {
+  groups: {
+    Default: { nodes: [{ type: "permission", key: "Essentials.Home", value: true }] },
+    admin: { nodes: [
+      { type: "weight", key: "weight.100", value: true }, { type: "display_name", key: "displayname.The Boss", value: true },
+      { type: "inheritance", key: "group.default", value: true }, { type: "prefix", key: "prefix.100.&4[A\\.B] ", value: true },
+      { type: "meta", key: "meta.homes.5", value: true }, { type: "permission", key: "fly", value: false, context: { world: ["world", "world_nether"] } },
+      { type: "permission", key: "a", value: true, context: { server: "survival" } }, { type: "regex_permission", key: "R=a.*", value: true },
+      { type: "permission", key: "old", value: true, expiry: 5 }, { type: "inheritance", key: "group.nope", value: true },
+      { type: "permission", key: "temp", value: true, expiry: 2000000000, context: { server: "global" } }] },
+  },
+  tracks: { staff: { groups: ["default", "admin", "nope"] } },
+  users: { [ID]: { username: "Alex", nodes: [{ key: "group.admin", value: true }] }, "22222222-2222-3333-4444-555555555555": { username: "Sam", nodes: [{ key: "group.default", value: true }] } },
+}
+assert.ok(isLuckPerms(data) && !isLuckPerms([]))
+const report = importLuckPerms(data, s, 1000)
+const admin = s.groups.find(g => g.name === "admin")
+assert.deepEqual([admin.weight, admin.display], [100, "The Boss"])
+assert.deepEqual(admin.nodes, [node("parent", "default"), node("prefix", "", "&4[A.B] ", 100), node("meta", "homes", "5"),
+  node("permission", "fly", "false", 0, "overworld"), node("permission", "fly", "false", 0, "the_nether"), node("permission", "temp", "true", 0, "", 2000000000)])
+assert.equal(s.groups[0].nodes[0].key, "essentials.home")
+assert.deepEqual(s.users.map(u => u.name), ["Alex"])
+assert.deepEqual(s.tracks, [{ name: "staff", groups: ["default", "admin"] }])
+assert.deepEqual(report.skipped.sort(), ["1 expired settings", "1 parents that don't exist", "1 regex permissions", "1 settings limited by server"])
+assert.ok(changes(emptyState(), s).text.startsWith(CHANGES))
+console.log("site ok")

@@ -1,0 +1,612 @@
+// The permission model: nodes, groups, tracks and the rules that turn them into an answer.
+// Nothing here calls the server, so tests/model_test.calx can run it on its own.
+module model
+
+pub const PERMISSION: str = "permission"
+pub const PARENT: str = "parent"
+pub const PREFIX: str = "prefix"
+pub const SUFFIX: str = "suffix"
+pub const META: str = "meta"
+
+/// The group every player falls back to.
+pub const DEFAULT_GROUP: str = "default"
+
+const MAX_DEPTH: usize = 64
+const MAX_EXPANSION: usize = 256
+
+/// One thing a user or a group holds.
+///
+/// `key` is the permission, the parent group or the meta key. `value` is `true` or `false` for
+/// permissions and parents, and the text of a prefix, a suffix or meta. `weight` orders prefixes
+/// and suffixes. `world` limits it to one world, and `expiry` is a Unix time in seconds, 0 for
+/// never.
+pub struct Node {
+    pub kind: String
+    pub key: String = ""
+    pub value: String = "true"
+    pub weight: i32 = 0
+    pub world: String = ""
+    pub expiry: i64 = 0
+}
+
+pub struct Group {
+    pub name: String
+    pub weight: i32 = 0
+    pub display: String = ""
+    pub nodes: List<Node> = List<Node>()
+}
+
+/// Every group and track.
+pub struct State {
+    pub revision: i64 = 0
+    pub groups: SortedMap<String, Group> = SortedMap<String, Group>()
+    pub tracks: SortedMap<String, List<String>> = SortedMap<String, List<String>>()
+}
+
+impl State {
+    /// A copy of the group called `name`.
+    pub fn group(self, name: String) -> Group? {
+        let g = self.groups.find(name) else return none
+        return some(g.copy())
+    }
+}
+
+pub struct User {
+    pub uuid: String = ""
+    pub name: String = ""
+    pub nodes: List<Node> = List<Node>()
+}
+
+/// What applies in one world after inheritance, best first. A permission can be there more than once,
+/// and its first value is the one that counts.
+pub struct Effective {
+    pub permissions: List<(String, bool)> = List<(String, bool)>()
+    pub groups: List<String> = List<String>()
+    pub prefix: String = ""
+    pub suffix: String = ""
+    pub meta: SortedMap<String, String> = SortedMap<String, String>()
+}
+
+// --- names ---------------------------------------------------------------------------------------
+
+/// Whether `name` can name a group, a track or a world.
+pub fn valid_name(name: String) -> bool {
+    if name.is_empty() or name.len() > 36 { return false }
+    for c in name.runes() {
+        if not ((c >= 'a' and c <= 'z') or (c >= '0' and c <= '9') or c == '_' or c == '-' or c == '.') { return false }
+    }
+    return true
+}
+
+/// Whether `key` can be stored as a permission. Wildcards and `{a,b}` shorthand are allowed.
+pub fn valid_permission(key: String) -> bool {
+    if key.is_empty() or key.len() > 200 { return false }
+    for c in key.runes() {
+        if c <= ' ' or c == '\u{7f}' { return false }
+    }
+    return true
+}
+
+/// Whether `text` can be stored as a prefix, a suffix or meta. Tabs and line breaks separate
+/// fields in the stored format.
+pub fn valid_text(text: String) -> bool {
+    if text.len() > 200 { return false }
+    for c in text.runes() {
+        if c < ' ' or c == '\u{7f}' { return false }
+    }
+    return true
+}
+
+/// A world's stored name: lowercase, without `minecraft:`.
+pub fn world_key(name: String) -> String {
+    let lower = name.to_lower_root()
+    return if lower.starts_with("minecraft:") { lower[10..] } else { lower }
+}
+
+// --- nodes ---------------------------------------------------------------------------------------
+
+/// Whether two nodes are the same setting, so that one replaces the other.
+pub fn same_slot(a: Node, b: Node) -> bool {
+    if a.kind != b.kind or a.key != b.key or a.world != b.world or (a.expiry > 0) != (b.expiry > 0) { return false }
+    if a.kind == PREFIX or a.kind == SUFFIX { return a.weight == b.weight and a.value == b.value }
+    return true
+}
+
+/// What `same_slot` compares, as one string.
+pub fn slot_of(n: Node) -> String {
+    // Nothing else is without a tab.
+    if n.kind == PERMISSION and n.world.is_empty() and n.expiry == 0 { return n.key.copy() }
+    let base = "{n.kind}\t{n.key}\t{n.world}\t{n.expiry > 0}"
+    return if n.kind == PREFIX or n.kind == SUFFIX { "{base}\t{n.weight}\t{n.value}" } else { base }
+}
+
+/// Adds `node`, replacing the one it overrides. False if it was already there as it is.
+pub fn put_node(nodes: mut List<Node>, node: Node) -> bool {
+    for i in 0..nodes.len() {
+        if same_slot(nodes[i], node) {
+            if nodes[i].value == node.value and nodes[i].expiry == node.expiry { return false }
+            nodes[i] = node.copy()
+            return true
+        }
+    }
+    nodes.push(node.copy())
+    return true
+}
+
+/// Removes the node in the same slot as `node`. False if there is none.
+pub fn drop_node(nodes: mut List<Node>, node: Node) -> bool {
+    var kept = List<Node>()
+    var found = false
+    for n in nodes {
+        if same_slot(n, node) { found = true } else { kept.push(n.copy()) }
+    }
+    if found { nodes = kept }
+    return found
+}
+
+/// Drops nodes whose time is up. True if any were.
+pub fn prune(nodes: mut List<Node>, now: i64) -> bool {
+    var kept = List<Node>()
+    for n in nodes {
+        if n.expiry == 0 or n.expiry > now { kept.push(n.copy()) }
+    }
+    if kept.len() == nodes.len() { return false }
+    nodes = kept
+    return true
+}
+
+/// The earliest expiry after now, or 0.
+pub fn next_expiry(nodes: List<Node>) -> i64 {
+    var next: i64 = 0
+    for n in nodes {
+        if n.expiry > 0 and (next == 0 or n.expiry < next) { next = n.expiry }
+    }
+    return next
+}
+
+/// The node as one line of the stored format. Plain permissions, which are nearly all of them, are
+/// `+key` and `-key`, so that thousands can be read in a tick. The rest are `node` and six fields.
+pub fn short_line(n: Node) -> String {
+    if n.kind == PERMISSION and n.world.is_empty() and n.expiry == 0 {
+        return if n.value == "true" { "+{n.key}" } else { "-{n.key}" }
+    }
+    return "node\t{node_line(n)}"
+}
+
+/// Whether `line` is a `+key` or `-key`.
+pub fn is_short(line: String) -> bool {
+    return line.starts_with("+") or line.starts_with("-")
+}
+
+/// Reads a line `short_line` wrote. A short one isn't checked again.
+pub fn stored_node(line: String) -> Node ! String {
+    if is_short(line) {
+        return Node { kind: PERMISSION, key: line[1..], value: if line.starts_with("+") { "true" } else { "false" } }
+    }
+    let f = fields_of(line)
+    if f[0] != "node" { fail "unknown line {f[0]}" }
+    return try read_node(f[1..])
+}
+
+/// The node's six fields, tab separated.
+pub fn node_line(n: Node) -> String {
+    return "{n.kind}\t{n.key}\t{n.value}\t{n.weight}\t{n.world}\t{n.expiry}"
+}
+
+/// Reads and checks a line `node_line` wrote.
+pub fn read_node(fields: List<String>) -> Node ! String {
+    if fields.len() != 6 { fail "a node needs 6 fields" }
+    let kind = fields[0].copy()
+    let weight = i32.parse(fields[3]) else fail "invalid weight {fields[3]}"
+    let expiry = i64.parse(fields[5]) else fail "invalid expiry {fields[5]}"
+    var node = Node { kind: kind.copy(), key: fields[1].copy(), value: fields[2].copy(), weight: weight, world: world_key(fields[4]), expiry: expiry }
+    if expiry < 0 { fail "invalid expiry {expiry}" }
+    if not node.world.is_empty() and not valid_world(node.world) { fail "invalid world {node.world}" }
+    if kind == PERMISSION or kind == PARENT {
+        node.key = node.key.to_lower_root()
+        node.weight = 0
+        if node.value != "true" and node.value != "false" { fail "{node.key} must be true or false" }
+        if kind == PARENT and (not valid_name(node.key) or node.value != "true") { fail "invalid parent {node.key}" }
+        if not valid_permission(node.key) { fail "invalid permission" }
+    } else if kind == PREFIX or kind == SUFFIX {
+        node.key = ""
+        if not valid_text(node.value) { fail "invalid {kind}" }
+    } else if kind == META {
+        node.key = node.key.to_lower_root()
+        node.weight = 0
+        if not valid_permission(node.key) or not valid_text(node.value) { fail "invalid meta" }
+    } else {
+        fail "unknown node type {kind}"
+    }
+    return node
+}
+
+/// Whether `name` can be a world, such as `the_nether` or `my_pack:arena/one`.
+pub fn valid_world(name: String) -> bool {
+    if name.is_empty() or name.len() > 100 { return false }
+    for c in name.runes() {
+        if not ((c >= 'a' and c <= 'z') or (c >= '0' and c <= '9') or c == '_' or c == '-' or c == '.' or c == ':' or c == '/') { return false }
+    }
+    return true
+}
+
+// --- stored format -------------------------------------------------------------------------------
+
+/// The state as text: a `group` line, its nodes, and the `track` lines last.
+pub fn state_text(s: State) -> String {
+    var out = String()
+    for (_, g) in s.groups {
+        out.push_str("group\t{g.name}\t{g.weight}\t{g.display}\n")
+        for n in g.nodes { push_node(mut out, n) }
+    }
+    for (name, groups) in s.tracks { out.push_str("track\t{name}\t{groups.join(",")}\n") }
+    return out
+}
+
+/// Adds the node's stored line and a line break.
+pub fn push_node(out: mut String, n: Node) {
+    if n.kind == PERMISSION and n.world.is_empty() and n.expiry == 0 {
+        out.push(if n.value == "true" { '+' } else { '-' })
+        out.push_str(n.key)
+    } else {
+        out.push_str(short_line(n))
+    }
+    out.push('\n')
+}
+
+/// Reads what `state_text` wrote, from byte `from` to `end`. Every change reads all of it, so it
+/// goes through the bytes once.
+pub fn read_state(text: List<u8>, from: usize, end: usize, revision: i64) -> State ! String {
+    var s = State { revision: revision }
+    // The group being read. It has no name between groups.
+    var group = Group { name: "" }
+    var at = from
+    while at < end {
+        var stop = at
+        while stop < end and text[stop] != 10 { stop += 1 }
+        let first = text[at]
+        if first == 43 or first == 45 {
+            if group.name.is_empty() { fail "a node before its group" }
+            let key = String.from_utf8(text[at + 1..stop]) else fail "text that isn't UTF-8"
+            group.nodes.push(Node { kind: PERMISSION, key: key, value: if first == 43 { "true" } else { "false" } })
+            at = stop + 1
+            continue
+        }
+        let line = String.from_utf8(text[at..stop]) else fail "text that isn't UTF-8"
+        at = stop + 1
+        if line.starts_with("node\t") {
+            if group.name.is_empty() { fail "a node before its group" }
+            group.nodes.push(try stored_node(line))
+            continue
+        }
+        let f = fields_of(line)
+        if not group.name.is_empty() { s.groups.insert(group.name.copy(), group) }
+        group = Group { name: "" }
+        if f[0] == "group" and f.len() == 4 {
+            let weight = i32.parse(f[2]) else fail "invalid weight {f[2]}"
+            group = Group { name: f[1].copy(), weight: weight, display: f[3].copy() }
+        } else if f[0] == "track" and f.len() == 3 {
+            s.tracks.insert(f[1].copy(), names_of(f[2]))
+        } else {
+            fail "unknown line {f[0]}"
+        }
+    }
+    if not group.name.is_empty() { s.groups.insert(group.name.copy(), group) }
+    return s
+}
+
+pub fn fields_of(line: String) -> List<String> {
+    var out = List<String>()
+    for part in line.split("\t") { out.push(part.copy()) }
+    return out
+}
+
+/// The names in a comma separated list.
+pub fn names_of(text: String) -> List<String> {
+    var out = List<String>()
+    for part in text.split(",") {
+        if not part.is_empty() { out.push(part.copy()) }
+    }
+    return out
+}
+
+// --- inheritance ---------------------------------------------------------------------------------
+
+/// Where the nodes that apply in `world` are, those that win a tie first: temporary before
+/// permanent and a world's own before every world's.
+fn in_order(nodes: List<Node>, world: String, now: i64) -> List<usize> {
+    var ranks: List<List<usize>> = [[], [], [], []]
+    for i in 0..nodes.len() {
+        if nodes[i].expiry > 0 and nodes[i].expiry <= now { continue }
+        if not nodes[i].world.is_empty() and nodes[i].world != world { continue }
+        let rank: usize = (if nodes[i].expiry > 0 { 0 } else { 2 }) + (if nodes[i].world.is_empty() { 1 } else { 0 })
+        ranks[rank].push(i)
+    }
+    var out = List<usize>()
+    for rank in ranks {
+        for i in rank { out.push(i) }
+    }
+    return out
+}
+
+fn weight_of(s: State, name: String) -> i32 {
+    return if let g = s.groups.find(name) { g.weight } else { 0 }
+}
+
+/// The direct parents in `nodes`, heaviest first.
+pub fn parents_of(s: State, nodes: List<Node>) -> List<String> {
+    var out = List<String>()
+    for n in nodes {
+        if n.kind != PARENT or out.contains(n.key) or not s.groups.contains(n.key) { continue }
+        let w = weight_of(s, n.key)
+        var at = out.len()
+        while at > 0 and weight_of(s, out[at - 1]) < w { at -= 1 }
+        out.insert(at, n.key.copy())
+    }
+    return out
+}
+
+/// Whether a user's own nodes leave them in the default group.
+pub fn needs_default(nodes: List<Node>) -> bool {
+    for n in nodes {
+        if n.kind == PARENT and n.expiry == 0 and n.world.is_empty() { return false }
+    }
+    return true
+}
+
+/// A user's nodes, with the default group where they have no lasting one.
+pub fn with_default(nodes: List<Node>) -> List<Node> {
+    var out = nodes.copy()
+    if needs_default(nodes) { out.push(Node { kind: PARENT, key: DEFAULT_GROUP }) }
+    return out
+}
+
+/// The group shown as a user's own: their heaviest.
+pub fn primary_group(s: State, nodes: List<Node>) -> String {
+    let parents = parents_of(s, with_default(nodes))
+    return if parents.is_empty() { String(DEFAULT_GROUP) } else { parents[0].copy() }
+}
+
+struct Best {
+    prefix: i32? = none
+    suffix: i32? = none
+}
+
+/// Works out what `nodes` and every group they inherit give in `world`. The holder's own nodes win,
+/// then its parents depth first, heaviest first.
+pub fn resolve(s: State, nodes: List<Node>, world: String, now: i64) -> Effective {
+    var out = Effective()
+    var best = Best()
+    collect(s, nodes, world, now, 0, mut out, mut best)
+    return out
+}
+
+fn collect(s: State, nodes: List<Node>, world: String, now: i64, depth: usize, out: mut Effective, best: mut Best) {
+    var parents = List<Node>()
+    for i in in_order(nodes, world, now) {
+        if nodes[i].kind == PERMISSION {
+            let value = nodes[i].value == "true"
+            if nodes[i].key.contains("\{") {
+                for key in expand(nodes[i].key) { out.permissions.push((key.copy(), value)) }
+            } else {
+                out.permissions.push((nodes[i].key.copy(), value))
+            }
+            continue
+        }
+        let n = nodes[i].copy()
+        if n.kind == PARENT {
+            parents.push(n)
+        } else if n.kind == PREFIX {
+            if best.prefix == none or n.weight > (best.prefix ?? 0) {
+                best.prefix = some(n.weight)
+                out.prefix = n.value.copy()
+            }
+        } else if n.kind == SUFFIX {
+            if best.suffix == none or n.weight > (best.suffix ?? 0) {
+                best.suffix = some(n.weight)
+                out.suffix = n.value.copy()
+            }
+        } else if n.kind == META {
+            if not out.meta.contains(n.key) { out.meta.insert(n.key.copy(), n.value.copy()) }
+        }
+    }
+    if depth >= MAX_DEPTH { return }
+    for name in parents_of(s, parents) {
+        if out.groups.contains(name) { continue }
+        out.groups.push(name.copy())
+        if let g = s.groups.find(name) {
+            collect(s, g.nodes, world, now, depth + 1, mut out, mut best)
+        }
+    }
+}
+
+/// The worlds any node reachable from `nodes` names.
+pub fn worlds_in(s: State, nodes: List<Node>) -> List<String> {
+    var out = List<String>()
+    var visited = List<String>()
+    var waiting = List<String>()
+    for n in nodes { note_world(n, mut out, mut waiting) }
+    var at: usize = 0
+    while at < waiting.len() {
+        let name = waiting[at].copy()
+        at += 1
+        if visited.contains(name) { continue }
+        visited.push(name.copy())
+        if let g = s.groups.find(name) {
+            for n in g.nodes { note_world(n, mut out, mut waiting) }
+        }
+    }
+    return out
+}
+
+fn note_world(n: Node, worlds: mut List<String>, waiting: mut List<String>) {
+    if not n.world.is_empty() and not worlds.contains(n.world) { worlds.push(n.world.copy()) }
+    if n.kind == PARENT { waiting.push(n.key.copy()) }
+}
+
+/// Whether giving `child` the parent `parent` would make a loop.
+pub fn inherits(s: State, parent: String, child: String) -> bool {
+    if parent == child { return true }
+    var visited = List<String>()
+    var waiting: List<String> = [parent.copy()]
+    var at: usize = 0
+    while at < waiting.len() {
+        let name = waiting[at].copy()
+        at += 1
+        if visited.contains(name) { continue }
+        visited.push(name.copy())
+        let g = s.groups.find(name) else continue
+        for n in g.nodes {
+            if n.kind != PARENT { continue }
+            if n.key == child { return true }
+            waiting.push(n.key.copy())
+        }
+    }
+    return false
+}
+
+// --- matching ------------------------------------------------------------------------------------
+
+/// The permissions a key with shorthand stands for: `a.{b,c}` is `a.b` and `a.c`, and `a.{1-3}` is
+/// `a.1`, `a.2` and `a.3`.
+pub fn expand(key: String) -> List<String> {
+    let open = key.find("\{") else return [key.copy()]
+    let rest = key[open + 1..]
+    let close = rest.find("\}") else return [key.copy()]
+    let head = key[..open]
+    let body = rest[..close]
+    let tail = rest[close + 1..]
+    var out = List<String>()
+    for part in body.split(",") {
+        for choice in choices(part) {
+            for full in expand("{head}{choice}{tail}") {
+                if out.len() >= MAX_EXPANSION { return out }
+                out.push(full.copy())
+            }
+        }
+    }
+    return out
+}
+
+fn choices(part: String) -> List<String> {
+    let dash = part.find("-") else return [part.copy()]
+    let from = i32.parse(part[..dash]) else return [part.copy()]
+    let to = i32.parse(part[dash + 1..]) else return [part.copy()]
+    if from < 0 or to < from or to - from >= i32.wrap(MAX_EXPANSION) { return [part.copy()] }
+    var out = List<String>()
+    for i in from..(to + 1) { out.push("{i}") }
+    return out
+}
+
+/// Commands the server splits into parts, such as `minecraft.command.gamemode.creative`.
+pub const COMMANDS: str = "minecraft.command."
+
+/// How closely `key` matches `node`: none, or more for a closer match. An exact key beats every
+/// wildcard and a longer wildcard beats a shorter one. A command's own key also covers its parts,
+/// so denying `minecraft.command.gamemode` isn't undone by `minecraft.command.*`.
+pub fn closeness(key: String, node: String) -> usize? {
+    if key == node { return some(1000) }
+    if key == "*" { return some(0) }
+    if key.ends_with(".*") and key.len() <= node.len() and node.starts_with(key[..key.len() - 1]) { return some(key.len()) }
+    if key.len() > COMMANDS.len() and key.starts_with(COMMANDS) and node.starts_with("{key}.") { return some(key.len()) }
+    return none
+}
+
+/// The key that decides `node` and its value, or none where nothing matches.
+pub fn decide(permissions: List<(String, bool)>, node: String) -> (String, bool)? {
+    var found: (String, bool)? = none
+    var best: usize = 0
+    for (key, value) in permissions {
+        let c = closeness(key, node) else continue
+        if found == none or c > best {
+            best = c
+            found = some((key.copy(), value))
+        }
+    }
+    return found
+}
+
+// --- tracks --------------------------------------------------------------------------------------
+
+/// Where a promotion or demotion ends up.
+pub enum Step {
+    /// Moved from the first group, empty where they had none, to the second, empty where they left.
+    Moved(String, String)
+    /// They are already at the end.
+    AtEnd(String)
+    /// They're in more than one group on the track.
+    Ambiguous
+    /// They aren't on the track, so they can't be demoted.
+    NotOnTrack
+}
+
+/// Moves `nodes` one step along `track`.
+pub fn step(nodes: mut List<Node>, track: List<String>, up: bool) -> Step {
+    var on = List<usize>()
+    for i in 0..track.len() {
+        for n in with_default(nodes) {
+            if n.kind == PARENT and n.key == track[i] and n.expiry == 0 and n.world.is_empty() { on.push(i); break }
+        }
+    }
+    if on.len() > 1 { return Step.Ambiguous }
+    if on.is_empty() {
+        if not up or track.is_empty() { return Step.NotOnTrack }
+        if needs_default(nodes) { nodes.push(Node { kind: PARENT, key: DEFAULT_GROUP }) }
+        nodes.push(Node { kind: PARENT, key: track[0].copy() })
+        return Step.Moved("", track[0].copy())
+    }
+    let at = on[0]
+    if up and at + 1 >= track.len() { return Step.AtEnd(track[at].copy()) }
+    let old = Node { kind: PARENT, key: track[at].copy() }
+    _ = drop_node(mut nodes, old)
+    if not up and at == 0 { return Step.Moved(old.key.copy(), "") }
+    let next = track[if up { at + 1 } else { at - 1 }].copy()
+    _ = put_node(mut nodes, Node { kind: PARENT, key: next.copy() })
+    return Step.Moved(old.key.copy(), next)
+}
+
+// --- durations -----------------------------------------------------------------------------------
+
+/// The seconds in a duration such as `1d12h` or `30m`. A bare number is seconds.
+pub fn read_duration(text: String) -> i64? {
+    var total: i64 = 0
+    var n: i64 = 0
+    var digits = false
+    for c in text.to_lower_root().replace("mo", "o").runes() {
+        if c >= '0' and c <= '9' {
+            n = n * 10 + i64(u32(c) - u32('0'))
+            digits = true
+            if n > 100000000 { return none }
+            continue
+        }
+        if not digits { return none }
+        let unit: i64 = match c {
+            's' => 1,
+            'm' => 60,
+            'h' => 3600,
+            'd' => 86400,
+            'w' => 604800,
+            'o' => 2592000,
+            'y' => 31536000,
+            _ => return none,
+        }
+        total += n * unit
+        n = 0
+        digits = false
+    }
+    total += n
+    return if total > 0 and total < 3153600000 { some(total) } else { none }
+}
+
+/// Seconds as a short duration, its two largest units.
+pub fn show_duration(seconds: i64) -> String {
+    var left = if seconds < 0 { 0i64 } else { seconds }
+    var parts = List<String>()
+    for (size, unit) in [(31536000i64, "y"), (604800i64, "w"), (86400i64, "d"), (3600i64, "h"), (60i64, "m"), (1i64, "s")] {
+        if left >= size and parts.len() < 2 {
+            parts.push("{left / size}{unit}")
+            left = left % size
+        }
+    }
+    return if parts.is_empty() { String("0s") } else { parts.join(" ") }
+}

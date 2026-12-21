@@ -1,0 +1,63 @@
+// Checks the editor's codes and changes without a server.
+import model.{Group, Node, PERMISSION, State, state_text}
+import editor.{CHANGES, Cursor, UserEdit, apply, Editing, export_lines, lines_at, pack, unpack, valid_uuid}
+
+fn check(passed: bool, what: String) {
+    if not passed { panic("FAIL {what}") }
+}
+
+fn run(s: mut State, lines: List<String>) -> String {
+    var at = Cursor()
+    var users = List<UserEdit>()
+    return match apply(mut s, lines, mut at, mut users) { ok(n) => "{n}/{users.len()}", err(e) => e }
+}
+
+fn opened(code: String) -> List<String> {
+    return match unpack(code) { ok(v) => v, err(_) => [] }
+}
+
+fn main() {
+    let id = "11111111-2222-3333-4444-555555555555"
+    var s = State()
+    s.groups.insert("default", Group { name: "default" })
+    let changes: List<String> = [CHANGES, "create\tmod", "update\tmod\t10\tModerator", "group\tmod", "add\tpermission\tkick.*\ttrue\t0\t\t0",
+        "add\tparent\tdefault\ttrue\t0\t\t0", "track\tstaff\tdefault,mod", "user\t{id}\tAlex", "add\tparent\tmod\ttrue\t0\t\t0"]
+    let code = pack(changes) ?? String()
+    let lines = opened(code)
+    check(lines.len() == changes.len() - 1, "code round trip")
+    check(opened("/lp applyedits {code}").len() == lines.len(), "whole command accepted")
+    check(opened(changes.join("\r\n")).len() == lines.len(), "plain text accepted")
+    check(opened(code[..code.len() / 2]).is_empty(), "cut code refused")
+    check(opened("hello").is_empty() and opened("").is_empty(), "nonsense refused")
+    let first = run(mut s, lines)
+    check(first == "5/1", "applied: {first}")
+    check(s.groups["mod"].weight == 10 and s.groups["mod"].nodes.len() == 2, "group filled")
+    var looped = s.copy()
+    check(run(mut looped, ["group\tdefault", "add\tparent\tmod\ttrue\t0\t\t0"]).contains("already inherits"), "loop refused")
+    var t = s.copy()
+    check(run(mut t, ["add\tpermission\ta\ttrue\t0\t\t0"]).contains("before its"), "homeless setting refused")
+    check(run(mut t, ["delete\tdefault"]).contains("can't be deleted"), "default kept")
+    check(run(mut t, ["group\tnope"]).contains("No group"), "unknown group refused")
+    check(run(mut t, ["rm\t-rf"]).contains("Unknown change"), "unknown change refused")
+    check(run(mut t, ["user\t../../x\tAlex"]).contains("Invalid user"), "bad UUID refused")
+    let before = state_text(s)
+    var copy = State()
+    _ = run(mut copy, export_lines(s)[1..])
+    check(state_text(copy) == before, "export round trip")
+    check(run(mut s, ["delete\tmod"]) == "1/0" and s.tracks["staff"].len() == 1, "delete cleans tracks")
+    check(valid_uuid(id) and not valid_uuid("x"), "UUIDs")
+    let brief: List<String> = ["create\tbrief", "group\tbrief", "+a.b", "-c.d", "+a.b", "remove\tpermission\tc.d\tfalse\t0\t\t0"]
+    check(run(mut s, brief) == "4/0" and state_text(s).contains("+a.b"), "short lines")
+    check(run(mut copy, ["group\tmod", "+"]) == "invalid permission", "an empty short line is refused")
+    var open = Editing.of("mod", [Node { kind: PERMISSION, key: "a" }])
+    check(match open.run(["clear"]) { ok(v) => v, err(_) => false } and match open.run(["clear"]) { ok(v) => not v, err(_) => false }, "clear")
+    let line: List<String> = ["add", "permission", "a", "true", "0", "", "0"]
+    check(match open.run(line) { ok(v) => v, err(_) => false } and match open.run(line) { ok(v) => not v, err(_) => false }, "adding twice changes once")
+    let text = "xx\nadd\ta\r\n\nadd\tb\nuser\tc\nadd\td"
+    let bytes = text.to_bytes()
+    let (head, next) = match lines_at(bytes, 2, bytes.len(), 3) { ok(v) => v, err(_) => (List<String>(), 0usize) }
+    check(head == ["add\ta", "add\tb"], "a batch ends before the next user")
+    let (rest, end) = match lines_at(bytes, next, bytes.len(), 3) { ok(v) => v, err(_) => (List<String>(), 0usize) }
+    check(rest == ["user\tc", "add\td"] and end == bytes.len(), "and the next one starts there")
+    print("editor ok")
+}

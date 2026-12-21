@@ -1,0 +1,12 @@
+header { background: #0c4954; }
+header img { display: block; width: 100%; height: clamp(180px, 38vw, 480px); object-fit: cover; object-position: 38% 50%; }
+main, footer { max-width: 1080px; margin: auto; padding: 0 20px; }
+section { margin: 52px 0; }
+h1 { font-size: clamp(32px, 5vw, 50px); max-width: 17em; }
+h2 { font-size: 24px; }
+p { max-width: 62ch; }
+.lead p { font-size: 19px; }
+.row { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 24px; }
+pre { background: #0d1214; color: #6be37c; border-radius: 8px; padding: 20px; overflow-x: auto; font-size: 16px; line-height: 1.7; }
+.three { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 12px 36px; }
+footer { border-top: 1px solid var(--line); padding-block: 16px 32px; color: var(--soft); font-size: 15px; }

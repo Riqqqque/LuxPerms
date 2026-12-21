@@ -1,0 +1,49 @@
+name: Checks
+on:
+  push:
+    branches: [main]
+  pull_request:
+permissions:
+  contents: read
+env:
+  # Keep these with the versions in tools/build.py and CONTRIBUTING.md.
+  CALX: 0.1.0-nightly.202612201104
+  NIGHTLY: nightly-2026-12-21
+  COMMIT: b612bf97b9a779b5c834c2de28c75682293bf533
+jobs:
+  website:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - run: node tests/site_test.mjs
+  plugin:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          repository: ellipog/calcite
+          ref: ${{ env.COMMIT }}
+          path: build/calcite
+          sparse-checkout: plugins/sdk
+      - name: Get Calx and the server
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p build/tools && cd build/tools
+          gh release download "v$CALX" -R ellipog/calx -p "calx-$CALX-linux-x64.tar.gz*"
+          sha256sum -c "calx-$CALX-linux-x64.tar.gz.sha256"
+          gh release download "$NIGHTLY" -R ellipog/calcite -p calcite-linux-x64-v2.tar.gz -p SHA256SUMS
+          sha256sum -c --ignore-missing SHA256SUMS
+          for f in *.tar.gz; do tar -xzf "$f"; done
+          sudo apt-get install -y -qq clang lld
+          echo "$PWD/calx/bin" >> "$GITHUB_PATH"
+          echo "SERVER=$PWD/$(find . -type f -name calcite -perm -u+x | head -1)" >> "$GITHUB_ENV"
+      - run: python tools/build.py --calcite build/calcite --server "$SERVER"
+      - run: python tests/live.py --server "$SERVER" --accept-eula
+      - uses: actions/upload-artifact@v4
+        with:
+          name: luxperms
+          path: dist/luxperms.calcite

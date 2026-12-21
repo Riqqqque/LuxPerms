@@ -1,0 +1,98 @@
+// Checks the permission rules without a server. tools/build.py runs it from src/.
+import model.{DEFAULT_GROUP, Group, META, Node, PARENT, PERMISSION, PREFIX, State, Step, closeness, decide, drop_node, expand, inherits, primary_group, prune, put_node, read_duration, read_node, read_state, resolve, show_duration, state_text, step, with_default, fields_of, node_line, worlds_in, world_key}
+
+fn check(passed: bool, what: String) {
+    if not passed { panic("FAIL {what}") }
+}
+
+fn perm(key: String, value: bool = true, place: String = "", expiry: i64 = 0) -> Node {
+    return Node { kind: PERMISSION, key: key.copy(), value: "{value}", world: place.copy(), expiry: expiry }
+}
+
+fn parent(key: String) -> Node {
+    return Node { kind: PARENT, key: key.copy() }
+}
+
+fn world() -> State {
+    var s = State()
+    s.groups.insert("default", Group { name: "default", nodes: [perm("chat.use"), perm("fly", false), Node { kind: PREFIX, value: "[P] ", weight: 1 }] })
+    s.groups.insert("mod", Group { name: "mod", weight: 10, nodes: [parent("default"), perm("kick.*"), perm("kick.admin", false), perm("fly", true, "arena")] })
+    s.groups.insert("admin", Group { name: "admin", weight: 100, nodes: [parent("mod"), perm("*"), Node { kind: PREFIX, value: "&c[A] ", weight: 100 }] })
+    s.tracks.insert("staff", ["default", "mod", "admin"])
+    return s
+}
+
+fn answer(s: State, nodes: List<Node>, node: String, place: String = "") -> String {
+    let e = resolve(s, with_default(nodes), place, 1000)
+    let found = decide(e.permissions, node) else return "unset"
+    return "{found.1}"
+}
+
+fn refused(fields: List<String>) -> bool {
+    return match read_node(fields) { ok(_) => false, err(_) => true }
+}
+
+fn main() {
+    let s = world()
+    check(answer(s, [], "chat.use") == "true", "default group applies")
+    check(answer(s, [], "other") == "unset", "nothing matches")
+    check(answer(s, [parent("mod")], "kick.player") == "true", "wildcard")
+    check(answer(s, [parent("mod")], "kick.admin") == "false", "exact beats wildcard")
+    check(answer(s, [parent("mod")], "kick") == "unset", "a wildcard doesn't match its own root")
+    check(answer(s, [parent("mod")], "fly") == "false", "inherited denial")
+    check(answer(s, [parent("mod")], "fly", "arena") == "true", "world setting beats inherited")
+    check(answer(s, [parent("admin")], "fly") == "false", "exact denial beats *")
+    check(answer(s, [parent("admin"), perm("fly")], "fly") == "true", "own node beats inherited")
+    check(answer(s, [perm("a", true), perm("a", false, "", 2000)], "a") == "false", "temporary beats permanent")
+    check(answer(s, [perm("a", true), perm("a", false, "", 900)], "a") == "true", "expired is ignored")
+    check(answer(s, [perm("x.\{a,b\}.c")], "x.b.c") == "true", "shorthand")
+    check(expand("n.\{1-3\}").join(" ") == "n.1 n.2 n.3", "ranges")
+    check(expand("n.\{a-b\}").join(" ") == "n.a-b", "words with a dash aren't ranges")
+    check(resolve(s, [parent("admin")], "", 0).prefix == "&c[A] ", "heaviest prefix")
+    check(resolve(s, [parent("mod")], "", 0).prefix == "[P] ", "inherited prefix")
+    check(primary_group(s, [parent("mod"), parent("admin")]) == "admin", "primary group")
+    check(primary_group(s, []) == DEFAULT_GROUP, "default primary group")
+    check(inherits(s, "admin", "default") and not inherits(s, "default", "admin"), "loops found")
+    check(worlds_in(s, [parent("admin")]).join(",") == "arena", "worlds found")
+    // A loop that reached the file by hand still ends.
+    var looped = world()
+    var d = looped.groups["default"].copy()
+    d.nodes.push(parent("admin"))
+    looped.groups.insert("default", d)
+    check(answer(looped, [], "kick.player") == "true", "loops end")
+
+    var nodes: List<Node> = [perm("a")]
+    check(not put_node(mut nodes, perm("a")), "no change")
+    check(put_node(mut nodes, perm("a", false)) and nodes.len() == 1, "value replaced")
+    check(put_node(mut nodes, perm("a", true, "nether")) and nodes.len() == 2, "worlds are separate")
+    check(drop_node(mut nodes, perm("a")) and nodes.len() == 1 and not drop_node(mut nodes, perm("a")), "removed once")
+    nodes.push(perm("t", true, "", 50))
+    check(prune(mut nodes, 60) and nodes.len() == 1 and not prune(mut nodes, 60), "expiry")
+
+    var rank = List<Node>()
+    if let Step.Moved(a, b) = step(mut rank, s.tracks["staff"], true) { check(a == "default" and b == "mod", "promoted") } else { panic("promote") }
+    _ = step(mut rank, s.tracks["staff"], true)
+    check(primary_group(s, rank) == "admin" and rank.len() == 1, "promoted twice")
+    if let Step.AtEnd(g) = step(mut rank, s.tracks["staff"], true) { check(g == "admin", "top") } else { panic("top") }
+    _ = step(mut rank, s.tracks["staff"], false)
+    check(primary_group(s, rank) == "mod", "demoted")
+
+    let lines = state_text(s)
+    let again = match read_state(lines.to_bytes(), 0, lines.len(), 3) { ok(v) => v, err(e) => panic(e) }
+    check(state_text(again) == lines and again.revision == 3, "round trip")
+    check(refused(["permission", "a", "maybe", "0", "", "0"]), "bad value refused")
+    check(refused(["parent", "Bad Name", "true", "0", "", "0"]), "bad parent refused")
+    check(refused(["evil", "a", "true", "0", "", "0"]), "bad type refused")
+    let meta = Node { kind: META, key: "home", value: "3 of 4" }
+    check(node_line(match read_node(fields_of(node_line(meta))) { ok(v) => v, err(e) => panic(e) }) == node_line(meta), "node round trip")
+    check(world_key("minecraft:The_Nether") == "the_nether", "world names")
+    check(read_duration("1d12h") == some(129600) and read_duration("1mo") == some(2592000) and read_duration("x") == none and read_duration("0") == none, "durations")
+    check(show_duration(129600) == "1d 12h", "shown durations")
+    check(closeness("a.*", "a.b.c") == some(3), "deep wildcard")
+    let split: List<Node> = [perm("minecraft.command.*"), perm("minecraft.command.gamemode", false), perm("minecraft.command.gamemode.creative")]
+    check(answer(s, split, "minecraft.command.gamemode.survival") == "false", "a denied command denies its parts")
+    check(answer(s, split, "minecraft.command.gamemode.creative") == "true", "a part can be given back")
+    check(answer(s, split, "minecraft.command.gamemodes") == "true", "a longer name isn't a part")
+    check(answer(s, [perm("a.b")], "a.b.c") == "unset", "other permissions don't cover their parts")
+    print("model ok")
+}

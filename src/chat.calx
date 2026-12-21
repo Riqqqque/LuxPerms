@@ -1,0 +1,179 @@
+// Chat lines: aqua labels, green values and commands, red for off and errors, gray separators.
+module chat
+
+import calcite.kit.{to_bytes}
+import std.nbt.{Tag}
+
+/// One line of chat, built a span at a time.
+pub struct Line {
+    pub parts: List<Tag> = List<Tag>()
+}
+
+fn event(action: String, field: String, value: Tag) -> Tag {
+    var m = LinkedMap<String, Tag>()
+    m.insert("action", Tag.String(action.copy()))
+    m.insert(field.copy(), value.copy())
+    return Tag.Compound(m)
+}
+
+fn text_map(text: String, color: String) -> LinkedMap<String, Tag> {
+    var m = LinkedMap<String, Tag>()
+    m.insert("text", Tag.String(text.copy()))
+    m.insert("color", Tag.String(color.copy()))
+    return m
+}
+
+impl Line {
+    pub fn new() -> Line {
+        return Line()
+    }
+
+    pub fn span(mut self, text: String, color: String) {
+        self.parts.push(Tag.Compound(text_map(text, color)))
+    }
+
+    pub fn head(mut self, text: String) {
+        self.span(text, "aqua")
+    }
+
+    pub fn plain(mut self, text: String) {
+        self.span(text, "white")
+    }
+
+    pub fn bar(mut self) {
+        self.span(" | ", "gray")
+    }
+
+    /// `Label: value`, after a separator where it isn't first.
+    pub fn field(mut self, label: String, value: String) {
+        if not self.parts.is_empty() { self.bar() }
+        self.span("{label}: ", "aqua")
+        self.span(value, "green")
+    }
+
+    pub fn flag(mut self, label: String, value: bool) {
+        if not self.parts.is_empty() { self.bar() }
+        self.span("{label}: ", "aqua")
+        self.span(if value { "ON" } else { "OFF" }, if value { "green" } else { "red" })
+    }
+
+    /// A command that fills the chat box when clicked. It never runs by itself.
+    pub fn command(mut self, shown: String, fill: String) {
+        var m = text_map(shown, "green")
+        m.insert("click_event", event("suggest_command", "command", Tag.String(fill.copy())))
+        self.parts.push(Tag.Compound(m))
+    }
+
+    fn button(mut self, text: String, click: Tag) {
+        var m = text_map("[{text}]", "green")
+        m.insert("click_event", click.copy())
+        self.parts.push(Tag.Compound(m))
+    }
+
+    pub fn open(mut self, text: String, url: String) {
+        self.button(text, event("open_url", "url", Tag.String(url.copy())))
+    }
+
+    pub fn copy_button(mut self, text: String, value: String) {
+        self.button(text, event("copy_to_clipboard", "value", Tag.String(value.copy())))
+    }
+
+    /// Opens a box to paste an editor code into. The client runs the command itself, which has room
+    /// for far more than the chat box.
+    pub fn paste(mut self, text: String) {
+        self.button(text, event("show_dialog", "dialog", paste_dialog()))
+    }
+
+    pub fn bytes(self) -> List<u8> {
+        var root = LinkedMap<String, Tag>()
+        root.insert("text", Tag.String(""))
+        root.insert("extra", Tag.List(self.parts.copy()))
+        return to_bytes(Tag.Compound(root))
+    }
+}
+
+/// The longest code the paste box takes. A command can hold 32767 characters.
+pub const MAX_PASTE: i32 = 32000
+
+fn paste_dialog() -> Tag {
+    var run = LinkedMap<String, Tag>()
+    run.insert("type", Tag.String("minecraft:dynamic/run_command"))
+    run.insert("template", Tag.String("luxperms:lp applyedits $(code)"))
+    var yes = LinkedMap<String, Tag>()
+    yes.insert("label", Tag.String("Apply"))
+    yes.insert("action", Tag.Compound(run))
+    var no = LinkedMap<String, Tag>()
+    no.insert("label", Tag.String("Cancel"))
+    var lines = LinkedMap<String, Tag>()
+    lines.insert("max_lines", Tag.Int(200))
+    lines.insert("height", Tag.Int(80))
+    var box = LinkedMap<String, Tag>()
+    box.insert("type", Tag.String("minecraft:text"))
+    box.insert("key", Tag.String("code"))
+    box.insert("label", Tag.String("Code from the editor"))
+    box.insert("width", Tag.Int(300))
+    box.insert("max_length", Tag.Int(MAX_PASTE))
+    box.insert("multiline", Tag.Compound(lines))
+    var body = LinkedMap<String, Tag>()
+    body.insert("type", Tag.String("minecraft:plain_message"))
+    body.insert("contents", Tag.String("Press Save in the editor, then paste with Ctrl+V."))
+    var d = LinkedMap<String, Tag>()
+    d.insert("type", Tag.String("minecraft:confirmation"))
+    d.insert("title", Tag.String("LuxPerms - Paste Changes"))
+    d.insert("body", Tag.Compound(body))
+    d.insert("inputs", Tag.List([Tag.Compound(box)]))
+    d.insert("yes", Tag.Compound(yes))
+    d.insert("no", Tag.Compound(no))
+    return Tag.Compound(d)
+}
+
+/// A prefix or suffix as the server's markup. `&c` style codes work as they do elsewhere, and
+/// `&#rrggbb` is a color of your own.
+pub fn markup(text: String) -> String {
+    var out = String()
+    let all = text.replace("<", "\\<")
+    var rest = all.copy()
+    loop {
+        let at = rest.find("&") else break
+        out.push_str(rest[..at])
+        let after = rest[at + 1..]
+        if after.starts_with("#") and after.len() >= 7 and is_hex(after[1..7]) {
+            out.push_str("<reset><{after[..7]}>")
+            rest = after[7..]
+            continue
+        }
+        let tag = if after.is_empty() { String() } else { code_tag(after[..1].to_lower_root()) }
+        if tag.is_empty() {
+            out.push_str("&")
+            rest = after
+        } else {
+            out.push_str(tag)
+            rest = after[1..]
+        }
+    }
+    out.push_str(rest)
+    return out
+}
+
+fn is_hex(text: String) -> bool {
+    for c in text.to_lower_root().runes() {
+        if not ((c >= '0' and c <= '9') or (c >= 'a' and c <= 'f')) { return false }
+    }
+    return true
+}
+
+fn code_tag(code: String) -> String {
+    let color = match code {
+        "0" => "black", "1" => "dark_blue", "2" => "dark_green", "3" => "dark_aqua",
+        "4" => "dark_red", "5" => "dark_purple", "6" => "gold", "7" => "gray",
+        "8" => "dark_gray", "9" => "blue", "a" => "green", "b" => "aqua",
+        "c" => "red", "d" => "light_purple", "e" => "yellow", "f" => "white",
+        _ => "",
+    }
+    if color != "" { return "<reset><{color}>" }
+    return match code {
+        "k" => "<obfuscated>", "l" => "<bold>", "m" => "<strikethrough>", "n" => "<underlined>",
+        "o" => "<italic>", "r" => "<reset>",
+        _ => "",
+    }
+}

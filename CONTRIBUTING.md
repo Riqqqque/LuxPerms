@@ -1,0 +1,60 @@
+# Contributing
+
+Bug reports, ideas, fixes and documentation are all welcome. For anything large, [open an issue](https://github.com/Riqqqque/LuxPerms/issues/new/choose) first, so nobody does work twice.
+
+## Where things are
+
+| | |
+| --- | --- |
+| `src/model.calx` | The rules: inheritance, wildcards, tracks. No server needed. |
+| `src/editor.calx` | The editor's format, and applying changes |
+| `src/store.calx` | Saved data, config, and working out what a player has |
+| `src/commands.calx` | `/lp` |
+| `src/chat.calx` | Messages and prefixes |
+| `src/service.calx` | What other plugins can ask |
+| `src/luxperms.calx` | Events and startup |
+| `site/` | The website and web editor: plain HTML, CSS and JavaScript, with nothing to build |
+| `tests/` | See below |
+
+## The website
+
+```
+python -m http.server --directory site
+node tests/site_test.mjs
+```
+
+Then open <http://localhost:8000/editor/#demo>. Pushing to `main` publishes it.
+
+## The plugin
+
+You need:
+
+- Python 3.11 or later, and Node 20 or later
+- [Calx](https://github.com/ellipog/calx/releases/tag/v0.1.0-nightly.202612201104) 0.1.0-nightly.202612201104, with Clang and `wasm-ld` (LLVM) on your path
+- A checkout of [Calcite](https://github.com/ellipog/calcite), for its plugin SDK
+- The [Calcite nightly of 2026-12-21](https://github.com/ellipog/calcite/releases/tag/nightly-2026-12-21), to pack the plugin and test it
+
+```
+python tools/build.py --calcite ../calcite --server path/to/calcite
+```
+
+It checks formatting, runs the unit tests and writes `dist/luxperms.calcite`. `--calcite` is only needed the first time. `python tools/build.py --format` formats the code.
+
+## Live tests
+
+```
+python tests/live.py --server path/to/calcite --accept-eula
+```
+
+Each suite starts a throwaway server under `build/`, on your computer only, and joins it with small test clients. `--accept-eula` means you agree to the [Minecraft EULA](https://aka.ms/MinecraftEULA) for those servers. Name suites to run only some: `permissions`, `staff`, `saved`, `editor`, `ungranted` and `load`.
+
+## Things to know
+
+- All of the plugin's work in one tick shares 10 ms. Going over is a fault, and five in a minute disable the plugin. Avoid reading every user, or saving groups more than once, in one call. The `load` suite catches most of this.
+- The server doesn't let the plugin that answers permission checks ask one, so `/lp` looks up its own rules.
+- `site/editor/format.js` and `src/editor.calx` must agree. If you change the format, change both, and [docs/format.md](docs/format.md).
+- In messages, labels are aqua, values and commands green, and errors red. Commands in chat fill in the player's chat box and never run by themselves.
+
+## Pull requests
+
+Keep each to one change, with a test if it changes behavior. Say what you ran. Don't include worlds, logs, player names or UUIDs.

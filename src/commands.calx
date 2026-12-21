@@ -1,0 +1,1391 @@
+// The /lp command: what each word does, who may use it and what Tab offers.
+module commands
+
+import calcite.{AbiError, CAP_PROVIDERS, DATA_OWNER_GLOBAL, GlobalCtx, LIFETIME_SESSION, Player, RegionCtx, Uuid, World}
+import calcite.attrs.{Owner, io, session, task}
+import calcite.kit
+import calcite.kit.{CommandInput, FileOp, IoResult, Source, TaskOn, arg_text, from_bytes, to_bytes}
+import chat.{Line}
+import editor.{CHANGES, Cursor, Editing, MAX_TEXT, NOT_CHANGES, UserEdit, apply, export_lines, finished, lines_at, pack, remove_group, session_lines, unpack, unpack_text, valid_uuid, add_line, spelled_out}
+import model.{DEFAULT_GROUP, Group, META, Node, PARENT, PERMISSION, PREFIX, SUFFIX, State, Step, User, decide, drop_node, fields_of, inherits, is_short, needs_default, node_line, short_line, primary_group, put_node, read_duration, read_node, resolve, show_duration, step, valid_name, valid_text, with_default, world_key}
+import std.nbt.{Tag}
+import store.{Config, HEADER, History, entry_name, entry_of, index_lines, load_state, load_user, note, now, read_uuid, refresh_all, save_state, save_users, text_record, uuid_text, write_state}
+
+pub const BASE: str = "luxperms.use"
+pub const OPERATOR: str = "luxperms.operator"
+
+/// What can follow /lp.
+pub fn words() -> List<String> {
+    return ["help", "info", "editor", "applyedits", "user", "group", "track", "creategroup", "deletegroup", "listgroups", "createtrack", "deletetrack", "listtracks", "search", "log", "import", "export"]
+}
+const VERSION: str = "0.1.0"
+const PAGE: usize = 12
+const EDITOR_USERS: usize = 100
+
+/// The longest link the game reliably opens. Longer sessions are copied and pasted instead.
+const MAX_LINK: usize = 1900
+
+/// Why a command did nothing, shown in red.
+enum Stop {
+    Say(String)
+    Host(AbiError)
+}
+
+impl From<AbiError> for Stop {
+    fn from(value: own AbiError) -> Stop {
+        return Stop.Host(value)
+    }
+}
+
+impl From<String> for Stop {
+    fn from(value: own String) -> Stop {
+        return Stop.Say(value)
+    }
+}
+
+/// A command being run: who by, its words and the lines to answer with.
+struct Call {
+    ctx: GlobalCtx
+    source: Source
+    who: String
+    words: List<String>
+    rights: Rights
+    lines: List<Line> = List<Line>()
+}
+
+impl Call {
+    fn word(self, i: usize) -> String {
+        return if i < self.words.len() { self.words[i].copy() } else { String() }
+    }
+
+    fn lower(self, i: usize) -> String {
+        return self.word(i).to_lower_root()
+    }
+
+    fn need(self, i: usize, usage: String) -> String ! Stop {
+        if i >= self.words.len() { fail Stop.Say("Usage: /lp {usage}") }
+        return self.words[i].copy()
+    }
+
+    /// Fails unless whoever ran it has `luxperms.<node>`. The console has everything.
+    fn allow(self, node: String) ! Stop {
+        if not (try self.rights.has(self.ctx, "luxperms.{node}")) { fail Stop.Say("You need luxperms.{node} for that.") }
+    }
+
+    fn say(mut self, line: Line) {
+        self.lines.push(line.copy())
+    }
+
+    fn done(mut self, text: String) {
+        var l = Line.new()
+        l.span(text, "green")
+        self.say(l)
+    }
+
+    /// Records a change and says it.
+    fn changed(mut self, text: String) ! Stop {
+        try note(self.ctx, self.who, text)
+        self.done(text)
+    }
+}
+
+/// What someone running /lp may do.
+struct Rights {
+    player: Player? = none
+    /// Whether the server asks this plugin. It won't let the plugin that answers ask back, so
+    /// that one looks up its own rules instead.
+    answering: bool = false
+    /// Whether what no rule decides is allowed, as it is for operators.
+    operator: bool = false
+    rules: List<(String, bool)> = List<(String, bool)>()
+}
+
+impl Rights {
+    fn of(ctx: GlobalCtx, source: Source, operator: bool) -> Rights ! AbiError {
+        let p = source.player() else return Rights()
+        if not (try active(ctx)) { return Rights { player: some(p) } }
+        let u = try load_user(ctx, try ctx.player_uuid(p), "")
+        var world = String()
+        for online in try ctx.server_players() {
+            if online.player == p.raw { world = world_key(try ctx.world_name(World { raw: online.world })) }
+        }
+        let e = resolve(try load_state(ctx), with_default(u.nodes), world, try now(ctx))
+        return Rights { player: some(p), answering: true, operator: operator, rules: e.permissions.copy() }
+    }
+
+    fn has(self, ctx: GlobalCtx, node: String) -> bool ! AbiError {
+        let p = self.player else return true
+        if not self.answering { return try ctx.permission_check(p, node) }
+        if let found = decide(self.rules, node) { return found.1 }
+        return self.operator
+    }
+}
+
+/// Splits a line on spaces, keeping "quoted text" together.
+fn words_of(line: String) -> List<String> {
+    var out = List<String>()
+    var word = String()
+    var quoted = false
+    var any = false
+    for c in line.runes() {
+        if c == '"' {
+            quoted = not quoted
+            any = true
+        } else if c == ' ' and not quoted {
+            if any { out.push(word.copy()) }
+            word = String()
+            any = false
+        } else {
+            word.push(c)
+            any = true
+        }
+    }
+    if any { out.push(word) }
+    return out
+}
+
+/// Runs a command. `first` is its first word where the server checked it for an operator.
+pub fn run(ctx: GlobalCtx, cmd: CommandInput, first: String) ! AbiError {
+    let rest = match arg_text(cmd, "args") { ok(v) => v ?? String(), err(_) => String() }
+    let line = if first.is_empty() { rest } else { "{first} {rest}" }
+    let who = match cmd.sender {
+        Source.Player(p) => try ctx.player_name(p),
+        _ => String("Console"),
+    }
+    var c = Call { ctx: ctx, source: cmd.sender, who: who, words: words_of(line), rights: try Rights.of(ctx, cmd.sender, not first.is_empty()) }
+    if let err(stop) = dispatch(mut c) {
+        let text = match stop {
+            Stop.Say(t) => t,
+            Stop.Host(e) => "The server refused it ({e.name()}).",
+        }
+        var l = Line.new()
+        l.span(text, "red")
+        try ctx.command_reply(l.bytes(), true)
+        return
+    }
+    for l in c.lines { try ctx.command_reply(l.bytes(), false) }
+}
+
+fn dispatch(c: mut Call) ! Stop {
+    let first = c.lower(0)
+    match first {
+        "" | "help" => help(mut c),
+        "info" => try info(mut c),
+        "editor" => try open_editor(mut c),
+        "applyedits" => try apply_edits(mut c),
+        "user" => try user(mut c),
+        "group" => try group(mut c),
+        "track" => try track(mut c),
+        "creategroup" => try create_group(mut c),
+        "deletegroup" => try delete_group(mut c),
+        "listgroups" => try list_groups(mut c),
+        "createtrack" => try create_track(mut c),
+        "deletetrack" => try delete_track(mut c),
+        "listtracks" => try list_tracks(mut c),
+        "search" => try search(mut c),
+        "log" => try show_log(mut c),
+        "import" => try start_import(mut c),
+        "export" => try start_export(mut c),
+        _ => fail Stop.Say("Unknown command: {first}. Try /lp help."),
+    }
+}
+
+// --- general -------------------------------------------------------------------------------------
+
+fn help(c: mut Call) {
+    var l = Line.new()
+    l.head("LuxPerms")
+    c.say(l)
+    for (usage, about) in [
+        ("editor", "Edit everything in your browser"),
+        ("user <name> info", "What a player has"),
+        ("user <name> parent add <group>", "Put a player in a group"),
+        ("user <name> permission set <node> [true|false]", "Give or deny a permission"),
+        ("group <name> permission set <node> [true|false]", "The same for a group"),
+        ("creategroup <name>", "Make a group"),
+        ("listgroups", "Every group"),
+        ("user <name> promote <track>", "Move a player up a track"),
+        ("user <name> permission check <node>", "See why a player has a permission"),
+        ("search <node>", "Who has a permission set"),
+        ("log", "Recent changes"),
+    ] {
+        var row = Line.new()
+        let cut = usage.find("<") ?? usage.len()
+        let fill = if cut < usage.len() { "/lp {usage[..cut]}" } else { "/lp {usage}" }
+        row.command("/lp {usage}", fill)
+        row.bar()
+        row.plain(about)
+        c.say(row)
+    }
+}
+
+fn info(c: mut Call) ! Stop {
+    try c.allow("info")
+    let s = try load_state(c.ctx)
+    var l = Line.new()
+    l.field("LuxPerms", VERSION)
+    l.flag("Deciding Permissions", try active(c.ctx))
+    c.say(l)
+    var n = Line.new()
+    n.field("Groups", "{s.groups.len()}")
+    n.field("Tracks", "{s.tracks.len()}")
+    n.field("Users", "{(try index_lines(c.ctx)).len()}")
+    c.say(n)
+    if not (try c.ctx.has_capability(CAP_PROVIDERS)) {
+        var w = Line.new()
+        w.span("Add grant = [\"providers\"] under [plugins.luxperms] in plugins/capabilities.toml, then restart.", "red")
+        c.say(w)
+    }
+}
+
+/// Whether the server asks this plugin. Another plugin can hold the job, and only the one that
+/// does may do this.
+fn active(ctx: GlobalCtx) -> bool ! AbiError {
+    if not (try ctx.has_capability(CAP_PROVIDERS)) { return false }
+    return match ctx.permission_invalidate() { ok => true, err(_) => false }
+}
+
+fn page_of(c: Call, i: usize, total: usize) -> (usize, usize, usize) {
+    let pages = if total == 0 { 1usize } else { (total + PAGE - 1) / PAGE }
+    let asked = usize.wrap(i32.parse(c.word(i)) ?? 1)
+    let page = if asked < 1 or asked > pages { 1usize } else { asked }
+    return (page, pages, (page - 1) * PAGE)
+}
+
+fn show_log(c: mut Call) ! Stop {
+    try c.allow("log")
+    let lines = (try History.of(c.ctx)).lines
+    let (page, pages, skip) = page_of(c, 1, lines.len())
+    let at = try now(c.ctx)
+    var head = Line.new()
+    head.field("Recent Changes", "{page}/{pages}")
+    c.say(head)
+    for i in skip..lines.len().min(skip + PAGE) {
+        let f = fields_of(lines[lines.len() - 1 - i])
+        if f.len() != 3 { continue }
+        var l = Line.new()
+        l.field(f[1], f[2])
+        l.span(" ({show_duration(at - (i64.parse(f[0]) ?? at))} ago)", "gray")
+        c.say(l)
+    }
+}
+
+fn search(c: mut Call) ! Stop {
+    try c.allow("search")
+    let node = (try c.need(1, "search <node>")).to_lower_root()
+    let s = try load_state(c.ctx)
+    var found = List<Line>()
+    for (name, g) in s.groups {
+        for n in g.nodes {
+            if n.kind == PERMISSION and n.key == node { found.push(holder_row("Group", name, n)) }
+        }
+    }
+    var read: usize = 0
+    for line in try index_lines(c.ctx) {
+        if read >= EDITOR_USERS { break }
+        read += 1
+        let u = entry_of(line) else continue
+        let id = read_uuid(u.uuid) else continue
+        for n in (try load_user(c.ctx, id, u.name)).nodes {
+            if n.kind == PERMISSION and n.key == node { found.push(holder_row("User", u.name, n)) }
+        }
+    }
+    var head = Line.new()
+    head.field("Permission", node)
+    head.field("Set For", "{found.len()}")
+    c.say(head)
+    let (_, _, skip) = page_of(c, 2, found.len())
+    for i in skip..found.len().min(skip + PAGE) { c.say(found[i]) }
+}
+
+fn holder_row(kind: String, name: String, n: Node) -> Line {
+    var l = Line.new()
+    l.field(kind, name)
+    l.span(" {n.value}", if n.value == "true" { "green" } else { "red" })
+    if not n.world.is_empty() { l.field("World", n.world) }
+    return l
+}
+
+// --- users ---------------------------------------------------------------------------------------
+
+fn find_user(ctx: GlobalCtx, name: String) -> User ! Stop {
+    let lower = name.to_lower_root()
+    if valid_uuid(lower) {
+        let id = read_uuid(lower) else fail Stop.Say("Invalid UUID.")
+        var known = String()
+        if let ok(p) = ctx.player_by_uuid(id) { known = try ctx.player_name(p) }
+        return try load_user(ctx, id, known)
+    }
+    if let ok(p) = ctx.player_by_name(name) {
+        return try load_user(ctx, try ctx.player_uuid(p), try ctx.player_name(p))
+    }
+    for line in try index_lines(ctx) {
+        if line.len() > 38 + lower.len() and entry_name(line).to_lower_root() == lower {
+            let id = read_uuid(line[..36]) else continue
+            return try load_user(ctx, id, entry_name(line))
+        }
+    }
+    fail Stop.Say("No player called {name} has joined. Use their UUID to set them up early.")
+}
+
+fn user(c: mut Call) ! Stop {
+    let name = try c.need(1, "user <name> <info|permission|parent|meta|promote|demote|clear|clone>")
+    let action = if c.words.len() > 2 { c.lower(2) } else { String("info") }
+    var u = try find_user(c.ctx, name)
+    let s = try load_state(c.ctx)
+    let who = called(u)
+    match action {
+        "info" => {
+            try c.allow("user.info")
+            let at = try now(c.ctx)
+            user_info(mut c, s, u, at)
+        },
+        "permission" | "parent" | "meta" => {
+            if try settings(mut c, s, mut u.nodes, action, "user", who) { try save_users(c.ctx, s, [u.copy()]) }
+        },
+        "promote" | "demote" => {
+            try c.allow("user.{action}")
+            let t = try pick_track(c, s, 3, "user <name> {action} <track>")
+            let up = action == "promote"
+            let result = step(mut u.nodes, s.tracks[t], up)
+            match result {
+                Step.Moved(from, to) => {
+                    try save_users(c.ctx, s, [u.copy()])
+                    let change = if to.is_empty() { "off {t}" } else if from.is_empty() { "to {to}" } else { "from {from} to {to}" }
+                    try c.changed("{if up { "Promoted" } else { "Demoted" }} {who} {change}")
+                },
+                Step.AtEnd(g) => fail Stop.Say("{who} is already at the top of {t}, in {g}."),
+                Step.Ambiguous => fail Stop.Say("{who} is in more than one group on {t}. Remove one first."),
+                Step.NotOnTrack => fail Stop.Say("{who} isn't on {t}."),
+            }
+        },
+        "clear" => {
+            try c.allow("user.clear")
+            u.nodes = List<Node>()
+            try save_users(c.ctx, s, [u.copy()])
+            try c.changed("Cleared everything set for {who}")
+        },
+        "clone" => {
+            try c.allow("user.clone")
+            var other = try find_user(c.ctx, try c.need(3, "user <name> clone <other>"))
+            other.nodes = u.nodes.copy()
+            try save_users(c.ctx, s, [other.copy()])
+            try c.changed("Copied {who} to {called(other)}")
+        },
+        _ => fail Stop.Say("Unknown user command: {action}. Try /lp help."),
+    }
+}
+
+/// Their name, or their UUID where they haven't joined yet.
+fn called(u: User) -> String {
+    return if u.name.is_empty() { u.uuid.copy() } else { u.name.copy() }
+}
+
+fn user_info(c: mut Call, s: State, u: User, at: i64) {
+    let e = resolve(s, with_default(u.nodes), "", at)
+    var l = Line.new()
+    l.field("Player", called(u))
+    l.field("Group", primary_group(s, u.nodes))
+    c.say(l)
+    var id = Line.new()
+    id.field("UUID", u.uuid)
+    c.say(id)
+    var g = Line.new()
+    g.field("Inherits", e.groups.join(", "))
+    c.say(g)
+    if not e.prefix.is_empty() or not e.suffix.is_empty() {
+        var p = Line.new()
+        if not e.prefix.is_empty() { p.field("Prefix", e.prefix) }
+        if not e.suffix.is_empty() { p.field("Suffix", e.suffix) }
+        c.say(p)
+    }
+    var more = Line.new()
+    more.command("/lp user {called(u)} permission info", "/lp user {called(u)} permission info")
+    c.say(more)
+}
+
+// --- settings shared by users and groups ---------------------------------------------------------
+
+/// Reads `world=<name>` from the words after `from`.
+fn world_word(c: Call, from: usize) -> String ! Stop {
+    for i in from..c.words.len() {
+        let w = c.lower(i)
+        if w.starts_with("world=") { return world_key(w[6..]) }
+        fail Stop.Say("Unknown option: {w}. Limit it to a world with world=the_nether.")
+    }
+    return String()
+}
+
+fn expiry_word(c: Call, i: usize, usage: String) -> i64 ! Stop {
+    let text = try c.need(i, usage)
+    let length = read_duration(text) else fail Stop.Say("Invalid duration: {text}. Use one like 30m, 12h or 7d.")
+    return (try now(c.ctx)) + length
+}
+
+fn checked(n: Node) -> Node ! Stop {
+    return match read_node(fields_of(node_line(n))) {
+        ok(v) => v,
+        err(e) => fail Stop.Say("That can't be saved: {e}."),
+    }
+}
+
+/// How a setting reads in a message, such as `kick.* true in the_nether for 2h`.
+fn shown(n: Node, at: i64) -> String {
+    var out = match n.kind {
+        PERMISSION => "{n.key} {n.value}",
+        PARENT => "group {n.key}",
+        META => "{n.key} = {n.value}",
+        _ => "{n.kind} {n.weight} \"{n.value}\"",
+    }
+    if not n.world.is_empty() { out.push_str(" in {n.world}") }
+    if n.expiry > 0 { out.push_str(" for {show_duration(n.expiry - at)}") }
+    return out
+}
+
+fn list_nodes(c: mut Call, title: String, name: String, nodes: List<Node>, kinds: List<String>, base: String) ! Stop {
+    var rows = List<Node>()
+    for n in nodes {
+        if kinds.contains(n.kind) { rows.push(n.copy()) }
+    }
+    let (page, pages, skip) = page_of(c, 4, rows.len())
+    var head = Line.new()
+    head.field("{title} Of {name}", "{rows.len()}")
+    if pages > 1 { head.field("Page", "{page}/{pages}") }
+    c.say(head)
+    let at = try now(c.ctx)
+    for i in skip..rows.len().min(skip + PAGE) {
+        let n = rows[i].copy()
+        var l = Line.new()
+        let key = if n.kind == PERMISSION or n.kind == PARENT or n.kind == META { n.key.copy() } else { "{n.kind} {n.weight}" }
+        l.span("{key}: ", "aqua")
+        l.span(n.value, if n.value == "false" { "red" } else { "green" })
+        if not n.world.is_empty() { l.field("World", n.world) }
+        if n.expiry > 0 { l.field("Expires", show_duration(n.expiry - at)) }
+        c.say(l)
+    }
+    if page < pages {
+        var next = Line.new()
+        next.command("{base} info {page + 1}", "{base} info {page + 1}")
+        c.say(next)
+    }
+}
+
+/// `permission`, `parent` and `meta` for a user or a group. True if `nodes` changed.
+fn settings(c: mut Call, s: State, nodes: mut List<Node>, topic: String, kind: String, name: String) -> bool ! Stop {
+    let action = if c.words.len() > 3 { c.lower(3) } else { String("info") }
+    let base = "/lp {kind} {name} {topic}"
+    let place = "{kind} <name> {topic} {action}"
+    try c.allow("{kind}.{topic}.{action}")
+    let at = try now(c.ctx)
+    if action == "info" {
+        let kinds: List<String> = if topic == "permission" { [PERMISSION] } else if topic == "parent" { [PARENT] } else { [PREFIX, SUFFIX, META] }
+        let title = if topic == "permission" { "Permissions" } else if topic == "parent" { "Parents" } else { "Prefixes And Meta" }
+        try list_nodes(mut c, title, name, nodes, kinds, base)
+        return false
+    }
+    if action == "clear" {
+        let world = try world_word(c, 4)
+        var kept = List<Node>()
+        for n in nodes {
+            let mine = match topic { "permission" => n.kind == PERMISSION, "parent" => n.kind == PARENT, _ => n.kind != PERMISSION and n.kind != PARENT }
+            if not mine or (not world.is_empty() and n.world != world) { kept.push(n.copy()) }
+        }
+        let removed = nodes.len() - kept.len()
+        nodes = kept
+        try c.changed("Cleared {removed} {topic} settings from {name}")
+        return removed > 0
+    }
+    var node = Node { kind: PERMISSION }
+    var add = true
+    match topic {
+        "permission" => match action {
+            "set" => {
+                node.key = try c.need(4, "{place} <node> [true|false] [world=<name>]")
+                let value = c.lower(5)
+                let given = value == "true" or value == "false"
+                if given { node.value = value }
+                node.world = try world_word(c, if given { 6 } else { 5 })
+            },
+            "settemp" => {
+                let usage = "{place} <node> <true|false> <time> [world=<name>]"
+                node.key = try c.need(4, usage)
+                node.value = (try c.need(5, usage)).to_lower_root()
+                node.expiry = try expiry_word(c, 6, usage)
+                node.world = try world_word(c, 7)
+            },
+            "unset" | "unsettemp" => {
+                node.key = try c.need(4, "{place} <node> [world=<name>]")
+                node.world = try world_word(c, 5)
+                if action == "unsettemp" { node.expiry = 1 }
+                add = false
+            },
+            "check" => {
+                let asked = try c.need(4, "{place} <node> [world=<name>]")
+                let world = try world_word(c, 5)
+                try check(mut c, s, nodes, kind, name, asked, world)
+                return false
+            },
+            _ => fail Stop.Say("Use info, set, unset, settemp, unsettemp, check or clear."),
+        },
+        "parent" => {
+            node.kind = PARENT
+            let known: List<String> = ["add", "set", "remove", "addtemp", "removetemp"]
+            if not known.contains(action) { fail Stop.Say("Use info, add, set, remove, addtemp, removetemp or clear.") }
+            let temp = action == "addtemp"
+            let usage = if temp { "{place} <group> <time> [world=<name>]" } else { "{place} <group> [world=<name>]" }
+            node.key = (try c.need(4, usage)).to_lower_root()
+            if temp { node.expiry = try expiry_word(c, 5, usage) }
+            node.world = try world_word(c, if temp { 6 } else { 5 })
+            if action == "removetemp" { node.expiry = 1 }
+            add = action != "remove" and action != "removetemp"
+            if add {
+                if not s.groups.contains(node.key) { fail Stop.Say("No group called {node.key}.") }
+                if kind == "group" and inherits(s, node.key, name) { fail Stop.Say("{name} can't inherit {node.key}, which already inherits it.") }
+            }
+            if action == "set" {
+                var kept = List<Node>()
+                for n in nodes {
+                    if n.kind != PARENT or n.world != node.world or n.expiry > 0 { kept.push(n.copy()) }
+                }
+                nodes = kept
+            } else if kind == "user" and needs_default(nodes) and node.key != DEFAULT_GROUP and add and not temp and node.world.is_empty() {
+                // Joining a group keeps the default one, as `parent set` is there to leave it.
+                nodes.push(Node { kind: PARENT, key: DEFAULT_GROUP })
+            }
+        },
+        _ => {
+            let known: List<String> = ["set", "unset", "addprefix", "addsuffix", "setprefix", "setsuffix", "removeprefix", "removesuffix", "addtempprefix", "addtempsuffix"]
+            if not known.contains(action) { fail Stop.Say("Use info, set, unset, addprefix, setprefix, removeprefix, addsuffix, setsuffix, removesuffix or clear.") }
+            if action == "set" or action == "unset" {
+                node.kind = META
+                add = action == "set"
+                let usage = if add { "{place} <key> <value> [world=<name>]" } else { "{place} <key> [world=<name>]" }
+                node.key = try c.need(4, usage)
+                if add { node.value = try c.need(5, usage) }
+                node.world = try world_word(c, if add { 6 } else { 5 })
+            } else {
+                node.kind = if action.ends_with("prefix") { PREFIX } else { SUFFIX }
+                let what = node.kind.copy()
+                if action.starts_with("set") {
+                    // The priority can be left out. A group's weight stands in for it.
+                    let first = try c.need(4, "{place} [priority] \"<{what}>\"")
+                    if c.words.len() == 5 or i32.parse(first) == none {
+                        var weight = 100
+                        if kind == "group" { if let g = s.group(name) { weight = g.weight } }
+                        c.words.insert(4, "{weight}")
+                    }
+                }
+                let priority = try c.need(4, "{place} <priority> \"<{what}>\"")
+                let weight = i32.parse(priority) else fail Stop.Say("The priority has to be a number, such as 100.")
+                node.weight = weight
+                add = not action.starts_with("remove")
+                if not add {
+                    // Without its text, every one at that priority goes.
+                    var kept = List<Node>()
+                    for n in nodes {
+                        let hit = n.kind == node.kind and n.weight == node.weight and (c.words.len() < 6 or n.value == c.word(5))
+                        if not hit { kept.push(n.copy()) }
+                    }
+                    if kept.len() == nodes.len() { fail Stop.Say("{name} has no {what} at {priority}.") }
+                    nodes = kept
+                    try c.changed("Removed {what} {priority} from {name}")
+                    return true
+                }
+                node.value = try c.need(5, "{place} {priority} \"<{what}>\"")
+                let temp = action.starts_with("addtemp")
+                if temp { node.expiry = try expiry_word(c, 6, "{place} {priority} \"<{what}>\" <time>") }
+                node.world = try world_word(c, if temp { 7 } else { 6 })
+                if action.starts_with("set") {
+                    var kept = List<Node>()
+                    for n in nodes {
+                        if n.kind != node.kind or n.world != node.world { kept.push(n.copy()) }
+                    }
+                    nodes = kept
+                }
+            }
+        },
+    }
+    let clean = try checked(node)
+    if add {
+        if not put_node(mut nodes, clean) and action != "set" { fail Stop.Say("{name} already has {shown(clean, at)}.") }
+        try c.changed(if clean.kind == PARENT { "Added {name} to {shown(clean, at)}" } else { "Set {shown(clean, at)} for {name}" })
+    } else {
+        if not drop_node(mut nodes, clean) { fail Stop.Say("{name} doesn't have {clean.key} set{if clean.world.is_empty() { "" } else { " in that world" }}.") }
+        try c.changed(if clean.kind == PARENT { "Removed {name} from group {clean.key}" } else { "Removed {clean.key} from {name}" })
+    }
+    return true
+}
+
+/// Explains the answer for one permission: the value, and the setting and group it came from.
+fn check(c: mut Call, s: State, nodes: List<Node>, kind: String, name: String, asked: String, world: String) ! Stop {
+    let node = asked.to_lower_root()
+    let at = try now(c.ctx)
+    let mine = if kind == "user" { with_default(nodes) } else { nodes.copy() }
+    let e = resolve(s, mine, world, at)
+    var l = Line.new()
+    l.field("Permission", node)
+    let found = decide(e.permissions, node) else {
+        l.span(" not set", "gray")
+        l.bar()
+        l.plain("The server's own default applies, which depends on operator level.")
+        c.say(l)
+        return
+    }
+    l.span(" {found.1}", if found.1 { "green" } else { "red" })
+    l.field("From", found.0)
+    var source = name.copy()
+    var held = mine.copy()
+    // The first holder in inheritance order whose own nodes give that key decided it.
+    for (i, holder) in holders(name, e.groups).enumerate() {
+        if i > 0 {
+            let g = s.group(holder) else continue
+            held = g.nodes.copy()
+        }
+        var direct = List<Node>()
+        for n in held {
+            if n.kind == PERMISSION { direct.push(n.copy()) }
+        }
+        let hit = decide(resolve(s, direct, world, at).permissions, node) else continue
+        if hit.0 == found.0 {
+            source = holder.copy()
+            break
+        }
+    }
+    l.field("Set On", source)
+    c.say(l)
+}
+
+fn holders(name: String, groups: List<String>) -> List<String> {
+    var out: List<String> = [name.copy()]
+    for g in groups { out.push(g.copy()) }
+    return out
+}
+
+// --- groups --------------------------------------------------------------------------------------
+
+fn group(c: mut Call) ! Stop {
+    let name = (try c.need(1, "group <name> <info|permission|parent|meta|listmembers|setweight|setdisplayname|rename|clone>")).to_lower_root()
+    let action = if c.words.len() > 2 { c.lower(2) } else { String("info") }
+    var s = try load_state(c.ctx)
+    var g = s.group(name) else fail Stop.Say("No group called {name}.")
+    match action {
+        "info" => {
+            try c.allow("group.info")
+            let e = resolve(s, g.nodes, "", try now(c.ctx))
+            var l = Line.new()
+            l.field("Group", name)
+            l.field("Weight", "{g.weight}")
+            if not g.display.is_empty() { l.field("Display Name", g.display) }
+            c.say(l)
+            var i = Line.new()
+            i.field("Inherits", if e.groups.is_empty() { "none" } else { e.groups.join(", ") })
+            if not e.prefix.is_empty() { i.field("Prefix", e.prefix) }
+            if not e.suffix.is_empty() { i.field("Suffix", e.suffix) }
+            c.say(i)
+            var more = Line.new()
+            more.command("/lp group {name} permission info", "/lp group {name} permission info")
+            c.say(more)
+            return
+        },
+        "permission" | "parent" | "meta" => {
+            if not (try settings(mut c, s, mut g.nodes, action, "group", name)) { return }
+            s.groups.insert(name.copy(), g)
+        },
+        "listmembers" => {
+            try c.allow("group.listmembers")
+            var members = List<String>()
+            for line in try index_lines(c.ctx) {
+                if not line.contains(name) { continue }
+                let u = entry_of(line) else continue
+                if u.groups.contains(name) { members.push(u.name.copy()) }
+            }
+            let (page, pages, skip) = page_of(c, 3, members.len())
+            var l = Line.new()
+            l.field("Members Of {name}", "{members.len()}")
+            if pages > 1 { l.field("Page", "{page}/{pages}") }
+            c.say(l)
+            if members.len() > 0 {
+                var row = Line.new()
+                row.span(members[skip..members.len().min(skip + PAGE)].join(", "), "green")
+                c.say(row)
+            }
+            if name == DEFAULT_GROUP {
+                var d = Line.new()
+                d.plain("Players with no group of their own are in it too.")
+                c.say(d)
+            }
+            return
+        },
+        "setweight" => {
+            try c.allow("group.setweight")
+            let text = try c.need(3, "group <name> setweight <number>")
+            let weight = i32.parse(text) else fail Stop.Say("The weight has to be a number, such as 100.")
+            g.weight = weight
+            s.groups.insert(name.copy(), g.copy())
+            try c.changed("Set the weight of {name} to {g.weight}")
+        },
+        "setdisplayname" => {
+            try c.allow("group.setdisplayname")
+            g.display = c.word(3)
+            if not valid_text(g.display) { fail Stop.Say("That name is too long.") }
+            s.groups.insert(name.copy(), g.copy())
+            try c.changed(if g.display.is_empty() { "Removed the display name of {name}" } else { "Set the display name of {name} to {g.display}" })
+        },
+        "clone" | "rename" => {
+            try c.allow("group.{action}")
+            let to = (try c.need(3, "group <name> {action} <new name>")).to_lower_root()
+            if not valid_name(to) { fail Stop.Say("Group names use letters, digits, _ and -, up to 36.") }
+            if s.groups.contains(to) { fail Stop.Say("There's already a group called {to}.") }
+            if action == "rename" and name == DEFAULT_GROUP { fail Stop.Say("The default group can't be renamed. Give it a display name instead.") }
+            g.name = to.copy()
+            s.groups.insert(to.copy(), g)
+            if action == "rename" { try rename_group(c.ctx, mut s, name, to) }
+            try c.changed("{if action == "clone" { "Copied" } else { "Renamed" }} group {name} to {to}")
+        },
+        _ => fail Stop.Say("Unknown group command: {action}. Try /lp help."),
+    }
+    try save_state(c.ctx, s)
+}
+
+/// Points every parent, track and member of `from` at `to`, then deletes `from`.
+fn rename_group(ctx: GlobalCtx, s: mut State, from: String, to: String) ! Stop {
+    var members = List<User>()
+    for line in try index_lines(ctx) {
+        if not line.contains(from) { continue }
+        let u = entry_of(line) else continue
+        if not u.groups.contains(from) { continue }
+        if members.len() >= EDITOR_USERS { fail Stop.Say("{from} has too many members to rename. Give it a display name instead.") }
+        let id = read_uuid(u.uuid) else continue
+        var m = try load_user(ctx, id, u.name)
+        m.nodes = renamed(m.nodes, from, to)
+        members.push(m)
+    }
+    var groups = SortedMap<String, Group>()
+    for (key, g) in s.groups {
+        if key == from { continue }
+        var copy = g.copy()
+        copy.nodes = renamed(g.nodes, from, to)
+        groups.insert(key.copy(), copy)
+    }
+    s.groups = groups
+    var tracks = SortedMap<String, List<String>>()
+    for (key, list) in s.tracks {
+        var names = List<String>()
+        for g in list { names.push(if g == from { to.copy() } else { g.copy() }) }
+        tracks.insert(key.copy(), names)
+    }
+    s.tracks = tracks
+    try save_users(ctx, s, members)
+}
+
+fn renamed(nodes: List<Node>, from: String, to: String) -> List<Node> {
+    var out = List<Node>()
+    for n in nodes {
+        var copy = n.copy()
+        if n.kind == PARENT and n.key == from { copy.key = to.copy() }
+        out.push(copy)
+    }
+    return out
+}
+
+fn create_group(c: mut Call) ! Stop {
+    try c.allow("creategroup")
+    let name = (try c.need(1, "creategroup <name> [weight]")).to_lower_root()
+    if not valid_name(name) { fail Stop.Say("Group names use letters, digits, _ and -, up to 36.") }
+    var s = try load_state(c.ctx)
+    if s.groups.contains(name) { fail Stop.Say("There's already a group called {name}.") }
+    s.groups.insert(name.copy(), Group { name: name.copy(), weight: i32.parse(c.word(2)) ?? 0 })
+    try save_state(c.ctx, s)
+    try c.changed("Created group {name}")
+}
+
+fn delete_group(c: mut Call) ! Stop {
+    try c.allow("deletegroup")
+    let name = (try c.need(1, "deletegroup <name>")).to_lower_root()
+    var s = try load_state(c.ctx)
+    if name == DEFAULT_GROUP { fail Stop.Say("The default group can't be deleted.") }
+    if not s.groups.contains(name) { fail Stop.Say("No group called {name}.") }
+    remove_group(mut s, name)
+    try save_state(c.ctx, s)
+    try c.changed("Deleted group {name}")
+}
+
+fn list_groups(c: mut Call) ! Stop {
+    try c.allow("listgroups")
+    let s = try load_state(c.ctx)
+    var all = List<Group>()
+    for (_, g) in s.groups {
+        var at = all.len()
+        while at > 0 and all[at - 1].weight < g.weight { at -= 1 }
+        all.insert(at, g.copy())
+    }
+    let (page, pages, skip) = page_of(c, 1, all.len())
+    var head = Line.new()
+    head.field("Groups", "{all.len()}")
+    if pages > 1 { head.field("Page", "{page}/{pages}") }
+    c.say(head)
+    for i in skip..all.len().min(skip + PAGE) {
+        var l = Line.new()
+        l.command(all[i].name, "/lp group {all[i].name} info")
+        l.field("Weight", "{all[i].weight}")
+        l.field("Settings", "{all[i].nodes.len()}")
+        c.say(l)
+    }
+}
+
+// --- tracks --------------------------------------------------------------------------------------
+
+fn pick_track(c: Call, s: State, i: usize, usage: String) -> String ! Stop {
+    // With one track there's nothing to choose.
+    if i >= c.words.len() and s.tracks.len() == 1 {
+        for (name, _) in s.tracks { return name.copy() }
+    }
+    let name = (try c.need(i, usage)).to_lower_root()
+    if not s.tracks.contains(name) { fail Stop.Say("No track called {name}.") }
+    return name
+}
+
+fn track(c: mut Call) ! Stop {
+    var s = try load_state(c.ctx)
+    let name = try pick_track(c, s, 1, "track <name> <info|append|insert|remove|clear>")
+    let action = if c.words.len() > 2 { c.lower(2) } else { String("info") }
+    var groups = s.tracks[name].copy()
+    let known: List<String> = ["info", "append", "insert", "remove", "clear"]
+    if not known.contains(action) { fail Stop.Say("Use info, append, insert, remove or clear.") }
+    try c.allow("track.{action}")
+    if action == "info" {
+        var l = Line.new()
+        l.field("Track", name)
+        l.field("Groups", if groups.is_empty() { "none" } else { groups.join(" > ") })
+        c.say(l)
+        return
+    }
+    var g = String()
+    if action != "clear" {
+        g = (try c.need(3, "track <name> {action} <group>{if action == "insert" { " <position>" } else { "" }}")).to_lower_root()
+        if not s.groups.contains(g) { fail Stop.Say("No group called {g}.") }
+        if action != "remove" and groups.contains(g) { fail Stop.Say("{g} is already on {name}.") }
+    }
+    match action {
+        "append" => groups.push(g.copy()),
+        "insert" => {
+            let text = try c.need(4, "track <name> insert <group> <position>")
+            let at = i32.parse(text) ?? 0
+            if at < 1 or usize.wrap(at) > groups.len() + 1 { fail Stop.Say("The position goes from 1 to {groups.len() + 1}.") }
+            groups.insert(usize.wrap(at - 1), g.copy())
+        },
+        "remove" => {
+            var kept = List<String>()
+            for other in groups {
+                if other != g { kept.push(other.copy()) }
+            }
+            if kept.len() == groups.len() { fail Stop.Say("{g} isn't on {name}.") }
+            groups = kept
+        },
+        _ => { groups = List<String>() },
+    }
+    s.tracks.insert(name.copy(), groups.copy())
+    try save_state(c.ctx, s)
+    try c.changed("Set track {name} to {if groups.is_empty() { String("nothing") } else { groups.join(" > ") }}")
+}
+
+fn create_track(c: mut Call) ! Stop {
+    try c.allow("createtrack")
+    let name = (try c.need(1, "createtrack <name>")).to_lower_root()
+    if not valid_name(name) { fail Stop.Say("Track names use letters, digits, _ and -, up to 36.") }
+    var s = try load_state(c.ctx)
+    if s.tracks.contains(name) { fail Stop.Say("There's already a track called {name}.") }
+    s.tracks.insert(name.copy(), List<String>())
+    try save_state(c.ctx, s)
+    try c.changed("Created track {name}")
+}
+
+fn delete_track(c: mut Call) ! Stop {
+    try c.allow("deletetrack")
+    var s = try load_state(c.ctx)
+    let name = (try c.need(1, "deletetrack <name>")).to_lower_root()
+    if s.tracks.remove(name) == none { fail Stop.Say("No track called {name}.") }
+    try save_state(c.ctx, s)
+    try c.changed("Deleted track {name}")
+}
+
+fn list_tracks(c: mut Call) ! Stop {
+    try c.allow("listtracks")
+    let s = try load_state(c.ctx)
+    var head = Line.new()
+    head.field("Tracks", "{s.tracks.len()}")
+    c.say(head)
+    for (name, groups) in s.tracks {
+        var l = Line.new()
+        l.field(name, if groups.is_empty() { "empty" } else { groups.join(" > ") })
+        c.say(l)
+    }
+}
+
+// --- web editor ----------------------------------------------------------------------------------
+
+const TOO_MUCH: str = "That's too much for a link. Use /lp export <file>, then open the file in the editor."
+
+fn open_editor(c: mut Call) ! Stop {
+    try c.allow("editor")
+    let s = try load_state(c.ctx)
+    var lines = session_lines(s, VERSION)
+    var seen = Set<String>()
+    var count: usize = 0
+    for online in try c.ctx.server_players() {
+        if count >= EDITOR_USERS { break }
+        let id = Uuid { most: online.uuid_most, least: online.uuid_least }
+        try push_user(c.ctx, mut lines, id, try c.ctx.player_name(Player { raw: online.player }))
+        seen.insert(uuid_text(id))
+        count += 1
+    }
+    var left: usize = 0
+    for line in try index_lines(c.ctx) {
+        if seen.contains(line[..36]) { continue }
+        if count >= EDITOR_USERS {
+            left += 1
+            continue
+        }
+        let id = read_uuid(line[..36]) else continue
+        try push_user(c.ctx, mut lines, id, "")
+        count += 1
+    }
+    let code = pack(lines) else fail Stop.Say(TOO_MUCH)
+    let url = (try Config.get(c.ctx)).editor_url
+    let link = "{url}#{code}"
+    var l = Line.new()
+    if c.source.player() == none {
+        if link.len() > 30000 {
+            _ = try kit.file(c.ctx, FileOp.Write, "session.txt", code.to_bytes(), FileWritten.callback())
+            l.plain("The session is long, so it's in plugins/luxperms/files/session.txt. Open {url} and paste it there.")
+        } else {
+            l.head("Web Editor: ")
+            l.span(link, "green")
+        }
+        c.say(l)
+        var n = Line.new()
+        n.plain("Press Save there, then run the command it gives you.")
+        c.say(n)
+        return
+    }
+    if link.len() <= MAX_LINK {
+        l.head("Web Editor: ")
+        l.open("Open", link)
+    } else if code.len() < 60000 {
+        l.head("Web Editor: ")
+        l.copy_button("1. Copy Session", code)
+        l.plain(" ")
+        l.open("2. Open And Paste", url)
+    } else {
+        fail Stop.Say(TOO_MUCH)
+    }
+    l.plain(" ")
+    l.paste(if link.len() <= MAX_LINK { "Paste Changes" } else { "3. Paste Changes" })
+    c.say(l)
+    if left > 0 {
+        var n = Line.new()
+        n.plain("Shows {EDITOR_USERS} users. {left} more keep their settings.")
+        c.say(n)
+    }
+}
+
+fn push_user(ctx: GlobalCtx, lines: mut List<String>, id: Uuid, name: String) ! Stop {
+    let u = try load_user(ctx, id, name)
+    lines.push("user\t{u.uuid}\t{u.name}")
+    for n in u.nodes { lines.push(short_line(n)) }
+}
+
+fn apply_edits(c: mut Call) ! Stop {
+    try c.allow("applyedits")
+    if c.words.len() < 2 {
+        var l = Line.new()
+        l.head("Editor Code: ")
+        l.paste("Paste Changes")
+        c.say(l)
+        return
+    }
+    let code = c.words[c.words.len() - 1].copy()
+    if code.len() <= SHORT {
+        let lines = try unpack(code)
+        if lines.len() <= BATCH {
+            // The usual edit: done before the command answers, or not at all.
+            let result = try apply_all(c.ctx, lines)
+            try c.changed("Applied the editor's changes: {result.0} to groups and {result.1} to users")
+            return
+        }
+    }
+    let player = if let p = c.source.player() { i64.wrap(p.raw) } else { 0 }
+    try begin(c.ctx, code.to_bytes(), Import { who: c.who.copy(), player: player, source: "the editor" })
+    c.done("Applying the changes. You'll hear when it's done.")
+}
+
+// --- imports -------------------------------------------------------------------------------------
+
+/// Text being applied, a batch of lines each tick. The text is its own record.
+@session(per: Owner.Global)
+pub struct Import {
+    pub running: bool = false
+    /// Whether the text has been unpacked and its first line checked.
+    pub ready: bool = false
+    pub at: i32 = 0
+    pub cursor: String = ""
+    pub changed: i32 = 0
+    pub users: i32 = 0
+    pub who: String = ""
+    pub player: i64 = 0
+    pub source: String = ""
+}
+
+const TEXT: str = "ImportText"
+const BATCH: usize = 150
+
+/// The longest code that's unpacked as the command runs.
+const SHORT: usize = 3000
+
+fn write_text(ctx: GlobalCtx, text: List<u8>) ! AbiError {
+    try ctx.data_write(DATA_OWNER_GLOBAL, 0, LIFETIME_SESSION, TEXT, text_record(text))
+}
+
+/// Starts applying `text`, an editor's code or plain changes.
+fn begin(ctx: GlobalCtx, text: List<u8>, job: Import) ! Stop {
+    if (try Import.of(ctx)).running { fail Stop.Say("Another import is still running. Try again in a moment.") }
+    if text.len() > MAX_TEXT { fail Stop.Say("That's too big to import at once. Split it into smaller files.") }
+    var started = job.copy()
+    started.running = true
+    try write_text(ctx, text)
+    try started.put(ctx)
+    _ = try ImportStep.after(ctx, TaskOn.Global, 1, 0, [])
+}
+
+/// Fails where groups hold more than the plugin can read in its share of a tick.
+fn fits(ctx: GlobalCtx, s: State) ! Stop {
+    var held: usize = 0
+    for (_, g) in s.groups { held += g.nodes.len() }
+    let most = (try Config.get(ctx)).max_settings
+    if held > usize.wrap(most.max(0)) { fail Stop.Say("Groups would hold {held} settings, and the limit is {most}. See max_settings in the config.") }
+}
+
+/// Applies lines to what's stored. Nothing is written unless every line is valid.
+fn apply_all(ctx: GlobalCtx, lines: List<String>) -> (i32, i32) ! Stop {
+    var s = try load_state(ctx)
+    var cursor = Cursor()
+    var edits = List<UserEdit>()
+    let changed = try apply(mut s, lines, mut cursor, mut edits)
+    if changed > 0 { try fits(ctx, s) }
+    let users = try edited(ctx, edits)
+    try save_users(ctx, s, users)
+    if changed > 0 { try save_state(ctx, s) }
+    return (changed, i32.wrap(users.len()))
+}
+
+fn edited(ctx: GlobalCtx, edits: List<UserEdit>) -> List<User> ! Stop {
+    var users = List<User>()
+    for e in edits {
+        let id = read_uuid(e.uuid) else continue
+        var u = try load_user(ctx, id, "")
+        if u.name.is_empty() or not e.name.is_empty() { u.name = e.name.copy() }
+        var open = Editing.of(e.uuid, u.nodes.copy())
+        for line in e.lines { _ = try open.run(if is_short(line) { spelled_out(line) } else { fields_of(line) }) }
+        u.nodes = finished(open)
+        users.push(u)
+    }
+    return users
+}
+
+@task
+pub fn import_step(ctx: GlobalCtx, _captures: List<u8>) ! AbiError {
+    var job = try Import.of(ctx)
+    if not job.running { return }
+    if let err(stop) = import_next(ctx, mut job) {
+        let why = match stop { Stop.Say(t) => t, Stop.Host(e) => "The server refused it ({e.name()})." }
+        let kept = if job.changed + job.users > 0 { " What came before that was applied." } else { "" }
+        try finish(ctx)
+        try tell_who(ctx, job.player, "Import stopped. {why}{kept}", false)
+        return
+    }
+    if job.running {
+        try job.put(ctx)
+        _ = try ImportStep.after(ctx, TaskOn.Global, 1, 0, [])
+        return
+    }
+    let text = "Applied the changes from {job.source}: {job.changed} to groups and {job.users} to users"
+    try finish(ctx)
+    try note(ctx, job.who, text)
+    try tell_who(ctx, job.player, text, true)
+}
+
+fn finish(ctx: GlobalCtx) ! AbiError {
+    try refresh_all(ctx)
+    try Import.clear(ctx)
+    try ctx.data_remove(DATA_OWNER_GLOBAL, 0, LIFETIME_SESSION, TEXT)
+}
+
+/// Unpacks the text, or applies its next lines. `running` turns off after the last.
+fn import_next(ctx: GlobalCtx, job: mut Import) ! Stop {
+    let record = try ctx.data_read(DATA_OWNER_GLOBAL, 0, LIFETIME_SESSION, TEXT)
+    if record.len() <= HEADER { fail Stop.Say("The text is gone. Start it again.") }
+    let end = record.len() - 1
+    if not job.ready {
+        job.ready = true
+        let mark = CHANGES.to_bytes()
+        if end - HEADER >= mark.len() and record[HEADER..HEADER + mark.len()] == mark {
+            job.at = i32.wrap(mark.len())
+            return
+        }
+        // A code is far shorter than what it holds.
+        if end - HEADER > 100000 { fail Stop.Say(NOT_CHANGES) }
+        let code = String.from_utf8(record[HEADER..end]) else fail Stop.Say(NOT_CHANGES)
+        let text = try unpack_text(code)
+        if not text.starts_with(CHANGES) { fail Stop.Say(NOT_CHANGES) }
+        job.at = i32.wrap(mark.len())
+        try write_text(ctx, text.to_bytes())
+        return
+    }
+    let (lines, next) = try lines_at(record, HEADER + usize.wrap(job.at), end, BATCH)
+    try import_batch(ctx, mut job, lines)
+    job.at = i32.wrap(next - HEADER)
+    job.running = next < end
+}
+
+fn import_batch(ctx: GlobalCtx, job: mut Import, lines: List<String>) ! Stop {
+    let (kind, name, label) = match fields_of(job.cursor) {
+        f if f.len() == 3 => (f[0].copy(), f[1].copy(), f[2].copy()),
+        _ => (String(), String(), String()),
+    }
+    var cursor = Cursor { kind: kind, name: name, label: label }
+    var s = try load_state(ctx)
+    var edits = List<UserEdit>()
+    let changed = try apply(mut s, lines, mut cursor, mut edits)
+    if changed > 0 { try fits(ctx, s) }
+    let users = try edited(ctx, edits)
+    try save_users(ctx, s, users)
+    if changed > 0 { try write_state(ctx, s) }
+    job.changed += changed
+    job.users += i32.wrap(users.len())
+    job.cursor = "{cursor.kind}\t{cursor.name}\t{cursor.label}"
+}
+
+/// Tells whoever started something how it went, in the log where that was the console.
+fn tell_who(ctx: GlobalCtx, player: i64, text: String, good: bool) ! AbiError {
+    if player == 0 {
+        try ctx.log(if good { 2 } else { 3 }, text)
+        return
+    }
+    var l = Line.new()
+    l.span(text, if good { "green" } else { "red" })
+    if let err(_) = TellPlayer.after(ctx, TaskOn.Player(Player { raw: u64.wrap(player) }), 1, 0, to_bytes(Tag.List([Tag.Long(player), Tag.String(text.copy()), Tag.Byte(if good { 1 } else { 0 })]))) { return }
+}
+
+@task
+pub fn tell_player(ctx: RegionCtx, captures: List<u8>) ! AbiError {
+    let Tag.List(f) = try from_bytes(captures) else return
+    let Tag.Long(player) = f[0] else return
+    let Tag.String(text) = f[1] else return
+    var l = Line.new()
+    l.span(text, if f[2] == Tag.Byte(1) { "green" } else { "red" })
+    try ctx.player_send(Player { raw: u64.wrap(player) }, l.bytes(), false)
+}
+
+// --- files ---------------------------------------------------------------------------------------
+
+/// A file being read or written, and who asked.
+@session(per: Owner.Global)
+pub struct FileJob {
+    pub name: String = ""
+    pub player: i64 = 0
+    pub who: String = ""
+    pub at: i32 = 0
+}
+
+fn file_name(c: Call, usage: String) -> String ! Stop {
+    let name = try c.need(1, usage)
+    if not valid_name(name.to_lower_root()) or name.starts_with(".") { fail Stop.Say("Use a plain file name, such as backup.txt.") }
+    return name
+}
+
+fn start_file(c: Call, name: String) ! Stop {
+    if not (try FileJob.of(c.ctx)).name.is_empty() { fail Stop.Say("Another import or export is still running. Try again in a moment.") }
+    let player = if let p = c.source.player() { i64.wrap(p.raw) } else { 0 }
+    try FileJob { name: name.copy(), player: player, who: c.who.copy() }.put(c.ctx)
+}
+
+fn start_import(c: mut Call) ! Stop {
+    try c.allow("import")
+    let name = try file_name(c, "import <file>")
+    try start_file(c, name)
+    _ = try kit.file(c.ctx, FileOp.Read, name, [], FileRead.callback())
+    c.done("Reading {name}.")
+}
+
+@io
+pub fn file_read(ctx: GlobalCtx, r: IoResult) ! AbiError {
+    let job = try FileJob.of(ctx)
+    try FileJob.clear(ctx)
+    if not r.ok {
+        try tell_who(ctx, job.player, "Can't read plugins/luxperms/files/{job.name}: {r.error}", false)
+        return
+    }
+    if let err(stop) = begin(ctx, r.data, Import { who: job.who.copy(), player: job.player, source: job.name.copy() }) {
+        let why = match stop { Stop.Say(t) => t, Stop.Host(e) => "The server refused it ({e.name()})." }
+        try tell_who(ctx, job.player, why, false)
+    }
+}
+
+fn start_export(c: mut Call) ! Stop {
+    try c.allow("export")
+    let name = try file_name(c, "export <file>")
+    try start_file(c, name)
+    let text = "{export_lines(try load_state(c.ctx)).join("\n")}\n"
+    _ = try kit.file(c.ctx, FileOp.Write, name, text.to_bytes(), FileWritten.callback())
+    c.done("Writing plugins/luxperms/files/{name}.")
+}
+
+@io
+pub fn file_written(ctx: GlobalCtx, r: IoResult) ! AbiError {
+    let job = try FileJob.of(ctx)
+    if job.name.is_empty() { return }
+    if not r.ok {
+        try FileJob.clear(ctx)
+        try tell_who(ctx, job.player, "Can't write {job.name}: {r.error}", false)
+        return
+    }
+    _ = try ExportStep.after(ctx, TaskOn.Global, 1, 0, [])
+}
+
+/// Adds the next users to an export.
+@task
+pub fn export_step(ctx: GlobalCtx, _captures: List<u8>) ! AbiError {
+    var job = try FileJob.of(ctx)
+    let users = try index_lines(ctx)
+    let from = usize.wrap(job.at)
+    if from >= users.len() {
+        try FileJob.clear(ctx)
+        try tell_who(ctx, job.player, "Exported to plugins/luxperms/files/{job.name}", true)
+        return
+    }
+    let to = users.len().min(from + 100)
+    var text = String()
+    for line in users[from..to] {
+        let u = entry_of(line) else continue
+        let id = read_uuid(u.uuid) else continue
+        text.push_str("user\t{u.uuid}\t{u.name}\nclear\n")
+        for n in (try load_user(ctx, id, u.name)).nodes { text.push_str("{add_line(n)}\n") }
+    }
+    job.at = i32.wrap(to)
+    try job.put(ctx)
+    _ = try kit.file(ctx, FileOp.Append, job.name, text.to_bytes(), FileWritten.callback())
+}
+
+// --- suggestions ---------------------------------------------------------------------------------
+
+/// Whole lines for what's typed so far, since the client replaces all of it.
+pub fn complete(ctx: GlobalCtx, source: Source, first: String, partial: String) -> List<String> ! AbiError {
+    var typed = words_of(if first.is_empty() { partial.copy() } else { "{first} {partial}" })
+    if partial.is_empty() or partial.ends_with(" ") { typed.push("") }
+    let last = typed[typed.len() - 1].to_lower_root()
+    let lead = partial[..partial.len() - typed[typed.len() - 1].len()]
+    if lead.contains("\"") { return [] }
+    var out = List<String>()
+    for option in try options(ctx, source, typed, not first.is_empty()) {
+        if option.to_lower_root().starts_with(last) { out.push("{lead}{option}") }
+    }
+    return out
+}
+
+fn options(ctx: GlobalCtx, source: Source, w: List<String>, operator: bool) -> List<String> ! AbiError {
+    let n = w.len()
+    if n == 1 {
+        var out = List<String>()
+        let rights = try Rights.of(ctx, source, operator)
+        for name in words() {
+            if name == "help" or name == "user" or name == "group" or name == "track" or (try rights.has(ctx, "luxperms.{name}")) { out.push(name.copy()) }
+        }
+        return out
+    }
+    let first = w[0].to_lower_root()
+    if first == "deletegroup" and n == 2 { return try group_names(ctx) }
+    if first == "deletetrack" and n == 2 { return try track_names(ctx) }
+    if first == "track" {
+        if n == 2 { return try track_names(ctx) }
+        if n == 3 { return ["info", "append", "insert", "remove", "clear"] }
+        return if n == 4 { try group_names(ctx) } else { List<String>() }
+    }
+    if first != "user" and first != "group" { return [] }
+    let is_user = first == "user"
+    if n == 2 { return if is_user { try user_names(ctx) } else { try group_names(ctx) } }
+    if n == 3 {
+        return if is_user { ["info", "permission", "parent", "meta", "promote", "demote", "clear", "clone"] }
+        else { ["info", "permission", "parent", "meta", "listmembers", "setweight", "setdisplayname", "rename", "clone"] }
+    }
+    let topic = w[2].to_lower_root()
+    if n == 4 {
+        return match topic {
+            "permission" => ["info", "set", "unset", "settemp", "unsettemp", "check", "clear"],
+            "parent" => ["info", "add", "set", "remove", "addtemp", "removetemp", "clear"],
+            "meta" => ["info", "addprefix", "setprefix", "removeprefix", "addsuffix", "setsuffix", "removesuffix", "set", "unset", "addtempprefix", "addtempsuffix", "clear"],
+            "promote" | "demote" => try track_names(ctx),
+            "clone" => if is_user { try user_names(ctx) } else { List<String>() },
+            _ => List<String>(),
+        }
+    }
+    let action = w[3].to_lower_root()
+    let worlds: List<String> = ["world=overworld", "world=the_nether", "world=the_end"]
+    if topic == "parent" {
+        if n == 5 { return try group_names(ctx) }
+        if action == "addtemp" and n == 6 { return ["1h", "1d", "7d", "30d"] }
+        return worlds
+    }
+    if topic == "permission" {
+        if n == 5 { return if action == "set" or action == "settemp" or action == "check" { common_nodes() } else { try set_nodes(ctx, is_user, w[1]) } }
+        if n == 6 and (action == "set" or action == "settemp") { return ["true", "false"] }
+        if n == 7 and action == "settemp" { return ["1h", "1d", "7d", "30d"] }
+        return worlds
+    }
+    return if n == 5 and action.ends_with("fix") { ["10", "50", "100"] } else { List<String>() }
+}
+
+fn common_nodes() -> List<String> {
+    var out: List<String> = ["*", "luxperms.*", "luxperms.editor", "luxperms.use", "minecraft.command.*"]
+    for name in ["ban", "difficulty", "effect", "enchant", "gamemode", "gamerule", "give", "kick", "kill", "list", "me", "msg", "op", "pardon", "say", "seed", "setblock", "spawnpoint", "summon", "teleport", "time", "tp", "weather", "whitelist", "xp"] {
+        out.push("minecraft.command.{name}")
+    }
+    return out
+}
+
+fn set_nodes(ctx: GlobalCtx, is_user: bool, name: String) -> List<String> ! AbiError {
+    var nodes = List<Node>()
+    if is_user {
+        nodes = match find_user(ctx, name) { ok(u) => u.nodes.copy(), err(_) => return [] }
+    } else {
+        let g = (try load_state(ctx)).group(name.to_lower_root()) else return []
+        nodes = g.nodes.copy()
+    }
+    var out = List<String>()
+    for n in nodes {
+        if n.kind == PERMISSION { out.push(n.key.copy()) }
+    }
+    return out
+}
+
+fn group_names(ctx: GlobalCtx) -> List<String> ! AbiError {
+    var out = List<String>()
+    for (name, _) in (try load_state(ctx)).groups { out.push(name.copy()) }
+    return out
+}
+
+fn track_names(ctx: GlobalCtx) -> List<String> ! AbiError {
+    var out = List<String>()
+    for (name, _) in (try load_state(ctx)).tracks { out.push(name.copy()) }
+    return out
+}
+
+fn user_names(ctx: GlobalCtx) -> List<String> ! AbiError {
+    var out = List<String>()
+    for online in try ctx.server_players() { out.push(try ctx.player_name(Player { raw: online.player })) }
+    for line in try index_lines(ctx) {
+        if out.len() >= 200 { break }
+        let name = entry_name(line)
+        if not name.is_empty() and not out.contains(name) { out.push(name) }
+    }
+    return out
+}

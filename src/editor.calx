@@ -1,0 +1,316 @@
+// The text the web editor and the plugin exchange, described in docs/format.md. A session is what
+// the editor opens, and changes are what it hands back. Exports are changes too.
+module editor
+
+import model.{DEFAULT_GROUP, Group, Node, State, fields_of, inherits, is_short, names_of, node_line, read_node, short_line, slot_of, valid_name, valid_text, PARENT, PERMISSION}
+import std.bytes.{base64_url, from_base64_url}
+import std.zlib.{Format, compress, decompress}
+
+pub const SESSION: str = "luxperms-session\t1"
+pub const CHANGES: str = "luxperms-changes\t1"
+
+/// The most text a code or an import may hold, under the server's 1 MiB record limit.
+pub const MAX_TEXT: usize = 900000
+
+/// The most text a code may hold. Unpacking is one call, which has to fit in the time a plugin gets
+/// in a tick.
+pub const MAX_UNPACKED: usize = 250000
+
+/// The most text `pack` takes. Packing is one call too, and costs more than unpacking.
+pub const MAX_PACKED: usize = 44000
+
+/// Lines as a code that fits in a link or a command, or none where there's too much. Long text is
+/// packed less tightly or only encoded, since the best level takes ten times the work.
+pub fn pack(lines: List<String>) -> String? {
+    let text = lines.join("\n").to_bytes()
+    if text.len() > MAX_PACKED { return none }
+    let level: u32 = if text.len() < 4000 { 9 } else if text.len() < 14000 { 1 } else { 0 }
+    return some(base64_url(compress(text, Format.Zlib, level)))
+}
+
+/// The lines `code` holds, or the lines themselves where it's plain text.
+pub fn unpack(code: String) -> List<String> ! String {
+    return try split_lines(try unpack_text(code))
+}
+
+/// The text `code` holds, or the text itself where it's plain.
+pub fn unpack_text(code: String) -> String ! String {
+    let text = code.trim()
+    if text.starts_with(CHANGES) { return text }
+    // The editor's button copies a whole command where the code is short.
+    let words = text.split(" ")
+    let bare = words[words.len() - 1].replace("=", "")
+    let packed = from_base64_url(bare) else fail "That isn't an editor code. Copy it again."
+    let raw = match decompress(packed, Format.Zlib, MAX_UNPACKED) {
+        ok(v) => v,
+        err(_) => fail "That code is incomplete or too big. Copy it again.",
+    }
+    let plain = String.from_utf8(raw) else fail "That code is damaged. Copy it again."
+    return plain
+}
+
+fn split_lines(text: String) -> List<String> ! String {
+    if text.len() > MAX_TEXT { fail "That's too big to import at once. Split it into smaller files." }
+    var out = List<String>()
+    for line in text.split("\n") {
+        let l = line.replace("\r", "")
+        if not l.is_empty() { out.push(l) }
+    }
+    if out.is_empty() or out[0] != CHANGES { fail NOT_CHANGES }
+    _ = out.remove(0)
+    return out
+}
+
+pub const NOT_CHANGES: str = "That code isn't a set of changes."
+
+/// Reads up to `most` lines of `text` from byte `from`, which stays below `end`. Gives the lines and
+/// where the next one starts. Past half of them it stops before a new group or user, so that few
+/// are split over two batches.
+pub fn lines_at(text: List<u8>, from: usize, end: usize, most: usize) -> (List<String>, usize) ! String {
+    var out = List<String>()
+    var at = from
+    while at < end and out.len() < most {
+        var stop = at
+        while stop < end and text[stop] != 10 { stop += 1 }
+        let last = if stop > at and text[stop - 1] == 13 { stop - 1 } else { stop }
+        let line = String.from_utf8(text[at..last]) else fail "That isn't plain text."
+        if out.len() * 2 > most and (line.starts_with("group\t") or line.starts_with("user\t")) { break }
+        if not line.is_empty() { out.push(line) }
+        at = stop + 1
+    }
+    return (out, at.min(end))
+}
+
+/// Changes to one user, in order.
+pub struct UserEdit {
+    pub uuid: String
+    pub name: String
+    pub lines: List<String> = List<String>()
+}
+
+/// Whose nodes the lines that follow change.
+pub struct Cursor {
+    pub kind: String = ""
+    pub name: String = ""
+    pub label: String = ""
+}
+
+/// A holder's nodes while lines change them. `slots` has where each setting is, so that nothing is
+/// searched for, and a removed node only loses its kind until `finished`.
+pub struct Editing {
+    pub name: String = ""
+    nodes: List<Node> = List<Node>()
+    weight: i32 = 0
+    display: String = ""
+    slots: Map<String, usize> = Map<String, usize>()
+}
+
+impl Editing {
+    pub fn of(name: String, nodes: own List<Node>) -> Editing {
+        var slots = Map<String, usize>()
+        for i in 0..nodes.len() { slots.insert(slot_of(nodes[i]), i) }
+        return Editing { name: name.copy(), nodes: nodes, slots: slots }
+    }
+
+    /// Runs one `clear`, `add` or `remove` line. True if it changed something.
+    pub fn run(mut self, f: List<String>) -> bool ! String {
+        if f[0] == "clear" {
+            let any = not self.slots.is_empty()
+            self.nodes = List<Node>()
+            self.slots = Map<String, usize>()
+            return any
+        }
+        let node = try read_node(f[1..])
+        let slot = slot_of(node)
+        if let at = self.slots.get(slot) {
+            if f[0] == "remove" {
+                self.nodes[at].kind = ""
+                _ = self.slots.remove(slot)
+                return true
+            }
+            if self.nodes[at].value == node.value and self.nodes[at].expiry == node.expiry { return false }
+            self.nodes[at] = node
+            return true
+        }
+        if f[0] == "remove" { return false }
+        self.slots.insert(slot, self.nodes.len())
+        self.nodes.push(node)
+        return true
+    }
+}
+
+/// The nodes as the lines left them.
+pub fn finished(e: own Editing) -> List<Node> {
+    if e.slots.len() == e.nodes.len() { return e.nodes }
+    var kept = List<Node>()
+    for n in e.nodes {
+        if not n.kind.is_empty() { kept.push(n.copy()) }
+    }
+    return kept
+}
+
+/// Puts the group these nodes came out of back in `s`.
+fn close(e: own Editing, s: mut State) {
+    if e.name.is_empty() { return }
+    var g = Group { name: e.name.copy(), weight: e.weight, display: e.display.copy() }
+    g.nodes = finished(e)
+    let name = g.name.copy()
+    s.groups.insert(name, g)
+}
+
+/// The fields of a `+key` or `-key` line, which adds a permission.
+pub fn spelled_out(line: String) -> List<String> {
+    return ["add", PERMISSION, line[1..], if line.starts_with("+") { "true" } else { "false" }, "0", "", "0"]
+}
+
+/// Applies the group and track lines of a batch to `s` and gathers the user lines. `at` keeps
+/// whose nodes a batch ended on. Gives how many settings changed. A refused batch leaves `s` half
+/// changed, so throw it away.
+pub fn apply(s: mut State, lines: List<String>, at: mut Cursor, users: mut List<UserEdit>) -> i32 ! String {
+    var changed: i32 = 0
+    var open = Editing()
+    for line in lines {
+        var f = fields_of(line)
+        if is_short(line) { f = spelled_out(line) }
+        let op = f[0].copy()
+        if op != "clear" and op != "add" and op != "remove" {
+            close(open, mut s)
+            open = Editing()
+        }
+        if op == "create" and f.len() == 2 {
+            if not valid_name(f[1]) { fail "Invalid group name: {f[1]}" }
+            if not s.groups.contains(f[1]) {
+                s.groups.insert(f[1].copy(), Group { name: f[1].copy() })
+                changed += 1
+            }
+        } else if op == "delete" and f.len() == 2 {
+            if f[1] == DEFAULT_GROUP { fail "The default group can't be deleted." }
+            if s.groups.contains(f[1]) {
+                remove_group(mut s, f[1])
+                changed += 1
+            }
+        } else if op == "update" and f.len() == 4 {
+            var g = s.group(f[1]) else fail "No group called {f[1]}."
+            let weight = i32.parse(f[2]) else fail "Invalid weight: {f[2]}"
+            if not valid_text(f[3]) { fail "Invalid display name for {f[1]}." }
+            g.weight = weight
+            g.display = f[3].copy()
+            s.groups.insert(f[1].copy(), g)
+            changed += 1
+        } else if op == "track" and f.len() == 3 {
+            if not valid_name(f[1]) { fail "Invalid track name: {f[1]}" }
+            let groups = names_of(f[2])
+            for name in groups {
+                if not s.groups.contains(name) { fail "Track {f[1]} names {name}, which isn't a group." }
+            }
+            s.tracks.insert(f[1].copy(), groups)
+            changed += 1
+        } else if op == "untrack" and f.len() == 2 {
+            _ = s.tracks.remove(f[1])
+            changed += 1
+        } else if op == "group" and f.len() == 2 {
+            if not s.groups.contains(f[1]) { fail "No group called {f[1]}." }
+            at = Cursor { kind: "group", name: f[1].copy() }
+        } else if op == "user" and f.len() == 3 {
+            if not valid_uuid(f[1]) or not valid_text(f[2]) { fail "Invalid user: {f[1]}" }
+            at = Cursor { kind: "user", name: f[1].copy(), label: f[2].copy() }
+        } else if op == "clear" or op == "add" or op == "remove" {
+            if op == "clear" and f.len() != 1 { fail "Invalid line: {op}" }
+            if at.kind == "group" {
+                if open.name != at.name {
+                    // Taken out of `s` until `close`, so that a big group isn't copied.
+                    let g = s.groups.remove(at.name) else fail "No group called {at.name}."
+                    let (weight, display) = (g.weight, g.display.copy())
+                    open = Editing.of(at.name, g.nodes)
+                    open.weight = weight
+                    open.display = display
+                }
+                let did = try open.run(f)
+                if did { changed += 1 }
+                if did and op == "add" and f[1] == PARENT and inherits(s, f[2], at.name) {
+                    fail "{at.name} can't inherit {f[2]}, which already inherits it."
+                }
+            } else if at.kind == "user" {
+                if op != "clear" { _ = try read_node(f[1..]) }
+                if users.is_empty() or users[users.len() - 1].uuid != at.name {
+                    users.push(UserEdit { uuid: at.name.copy(), name: at.label.copy() })
+                }
+                let last = users.len() - 1
+                users[last].lines.push(line.copy())
+            } else {
+                fail "A setting comes before its group or user."
+            }
+        } else {
+            fail "Unknown change: {op}"
+        }
+    }
+    close(open, mut s)
+    return changed
+}
+
+/// Deletes a group, and the parents and tracks that name it.
+pub fn remove_group(s: mut State, name: String) {
+    _ = s.groups.remove(name)
+    var groups = SortedMap<String, Group>()
+    for (key, g) in s.groups {
+        var copy = g.copy()
+        copy.nodes = List<Node>()
+        for n in g.nodes {
+            if n.kind != PARENT or n.key != name { copy.nodes.push(n.copy()) }
+        }
+        groups.insert(key.copy(), copy)
+    }
+    s.groups = groups
+    var tracks = SortedMap<String, List<String>>()
+    for (key, list) in s.tracks {
+        var kept = List<String>()
+        for g in list {
+            if g != name { kept.push(g.copy()) }
+        }
+        tracks.insert(key.copy(), kept)
+    }
+    s.tracks = tracks
+}
+
+pub fn valid_uuid(text: String) -> bool {
+    if text.len() != 36 { return false }
+    var i: usize = 0
+    for c in text.runes() {
+        let dash = i == 8 or i == 13 or i == 18 or i == 23
+        if dash != (c == '-') { return false }
+        if not dash and not ((c >= '0' and c <= '9') or (c >= 'a' and c <= 'f')) { return false }
+        i += 1
+    }
+    return true
+}
+
+/// The groups and tracks of a session.
+pub fn session_lines(s: State, info: String) -> List<String> {
+    var out: List<String> = [String(SESSION), "server\t{s.revision}\t{info}"]
+    for (_, g) in s.groups {
+        out.push("group\t{g.name}\t{g.weight}\t{g.display}")
+        for n in g.nodes { out.push(short_line(n)) }
+    }
+    for (name, groups) in s.tracks { out.push("track\t{name}\t{groups.join(",")}") }
+    return out
+}
+
+/// The line that adds `n`.
+pub fn add_line(n: Node) -> String {
+    let line = short_line(n)
+    return if is_short(line) { line } else { "add\t{node_line(n)}" }
+}
+
+/// The groups and tracks as changes that put them back as they are.
+pub fn export_lines(s: State) -> List<String> {
+    var out: List<String> = [String(CHANGES)]
+    for (name, _) in s.groups { out.push("create\t{name}") }
+    for (name, g) in s.groups {
+        out.push("update\t{name}\t{g.weight}\t{g.display}")
+        out.push("group\t{name}")
+        out.push("clear")
+        for n in g.nodes { out.push(add_line(n)) }
+    }
+    for (name, groups) in s.tracks { out.push("track\t{name}\t{groups.join(",")}") }
+    return out
+}

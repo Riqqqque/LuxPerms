@@ -1,0 +1,14 @@
+name: Idea
+description: Something you'd like LuxPerms to do
+labels: [enhancement]
+body:
+  - type: textarea
+    id: want
+    attributes:
+      label: What are you trying to do?
+    validations: { required: true }
+  - type: textarea
+    id: how
+    attributes:
+      label: How would you like it to work?
+      description: If LuckPerms has it, say which command.

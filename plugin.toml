@@ -1,0 +1,5 @@
+id = "luxperms"
+name = "LuxPerms"
+version = "0.1.0"
+api_version = "1.6"
+capabilities = ["events", "commands", "persistence", "files", "virtual", "messaging", "providers"]

@@ -1,0 +1,40 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width">
+<title>LuxPerms</title>
+<meta name="description" content="Permissions for Calcite servers: groups, tracks, prefixes and a web editor.">
+<meta property="og:title" content="LuxPerms">
+<meta property="og:description" content="Permissions for Calcite servers: groups, tracks, prefixes and a web editor.">
+<meta property="og:image" content="https://riqqqque.github.io/LuxPerms/banner.png">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'self'; img-src 'self'; base-uri 'none'; form-action 'none'">
+<link rel="icon" href="icon.png">
+<link rel="stylesheet" href="style.css">
+<link rel="stylesheet" href="home.css">
+</head>
+<body>
+<header><img class="pixel" src="banner.png" alt="LuxPerms, beside a golden key and a stone gate with light in its keyhole" width="1280" height="480"></header>
+<main>
+  <section class="lead">
+    <h1>Decide who can do what on your Calcite server</h1>
+    <p>Put players in groups, give the groups permissions, and change it all in game or in your browser. If you know LuckPerms, you know most of the commands.</p>
+    <p class="row"><a class="button main" href="editor/#demo">Try The Editor</a> <a class="button" href="https://github.com/Riqqqque/LuxPerms#install">Install</a> <a class="button" href="https://github.com/Riqqqque/LuxPerms#guides">Read The Docs</a></p>
+  </section>
+  <section>
+    <h2>A first setup</h2>
+    <pre><code>/lp creategroup mod
+/lp group mod permission set minecraft.command.kick
+/lp group mod meta setprefix "&amp;a[Mod] "
+/lp user Alex parent add mod</code></pre>
+    <p>Or run <code>/lp editor</code>, click the link, make your changes and paste the code it gives you back in game.</p>
+  </section>
+  <section class="three">
+    <div><h2>Groups and tracks</h2><p>Groups inherit from each other by weight. Tracks promote and demote players in one command.</p></div>
+    <div><h2>Worlds and time</h2><p>Any permission, group or prefix can be limited to one world, or run out after a while.</p></div>
+    <div><h2>Your data stays yours</h2><p>The editor runs in your browser. Your permissions travel inside the link after the #, which browsers don't send to the website.</p></div>
+  </section>
+</main>
+<footer><p>LuxPerms is open source under the MIT license. It isn't affiliated with LuckPerms or Calcite. <a href="https://github.com/Riqqqque/LuxPerms">Source code</a></p></footer>
+</body>
+</html>

@@ -1,0 +1,24 @@
+# Moving from LuckPerms
+
+1. On the old server, run `/lp export luckperms`. LuckPerms writes `luckperms.json.gz` to its own folder.
+2. Open the [editor](https://riqqqque.github.io/LuxPerms/editor/), press **Open File** and pick that file. Your browser reads it, and it isn't sent anywhere.
+3. Look over what it brought in. It lists anything it left out.
+4. Press **Save**. For a large setup, download the file, put it in `plugins/luxperms/files/` and run `/lp import changes.txt`.
+
+Groups, weights, display names, inheritance, tracks, prefixes, suffixes, meta, worlds and expiry times all come over. The worlds `world`, `world_nether` and `world_the_end` become `overworld`, `the_nether` and `the_end`.
+
+Permission names belong to the plugins that check them. Bukkit names such as `bukkit.command.kick` or `essentials.home` do nothing on Calcite unless a plugin there uses the same ones. Vanilla commands are `minecraft.command.<name>` on both.
+
+## What's different
+
+| LuckPerms | LuxPerms |
+| --- | --- |
+| Contexts such as `server` and `gamemode` | Only `world` |
+| Regex permissions (`R=...`) | Not supported. Use wildcards and `{a,b}`. |
+| `/lp verbose` | Not yet. `/lp user <name> permission check` explains one permission. |
+| `/lp bulkupdate` | Not yet. Export, edit the file and import it. |
+| Chat plugins show suffixes | The same. Calcite has no place for a suffix, so LuxPerms stores it for them to read. |
+| Databases and syncing between servers | One server, saved with its world |
+| The editor uploads to bytebin | Nothing is uploaded |
+
+Miss something? [Say so](https://github.com/Riqqqque/LuxPerms/issues/new/choose).

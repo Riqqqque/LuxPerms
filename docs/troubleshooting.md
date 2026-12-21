@@ -1,0 +1,17 @@
+# Troubleshooting
+
+**`/lp info` says `Deciding Permissions: OFF`.** Add the grant from [Installing](install.md) and restart. If it's there, another plugin is already answering permission checks.
+
+**A player can't do something they should.** Run `/lp user <name> permission check <node>`. If it says `not set`, nothing gives them that name. Check its spelling, and which name the plugin or command really uses.
+
+**A command doesn't show up when a player types `/`.** The same: they need `minecraft.command.<name>`, or the permission of the plugin that has it.
+
+**The first command in the console says "An unexpected error occurred".** Calcite does this to the first plugin command after it starts, if nothing else ran before it. Run it again.
+
+**The editor says the code is incomplete.** Part of it was cut off. Use **Copy**, not a selection by hand. Chat only holds 256 characters, so longer codes go in the **Paste Changes** box.
+
+**It says the groups would hold too many settings.** Use wildcards, or raise the limit as [Large servers](install.md#large-servers) explains.
+
+**The server disabled the plugin after 5 faults.** The game's own rules apply until you restart. Please [report it](https://github.com/Riqqqque/LuxPerms/issues/new/choose) with the lines about `luxperms` from the log, and raise `tick-budget-ms` in the meantime.
+
+**I locked myself out.** The console can run every `/lp` command. `lp user <name> clear` removes everything set for you.

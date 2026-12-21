@@ -1,0 +1,33 @@
+name: Bug report
+description: Something doesn't work as it should
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: Please leave out player names, UUIDs, addresses and editor links, which hold your permissions.
+  - type: input
+    id: versions
+    attributes:
+      label: Versions
+      description: What /lp info says, and your Calcite build
+      placeholder: LuxPerms 0.1.0, Calcite nightly 2026-12-21
+    validations: { required: true }
+  - type: textarea
+    id: steps
+    attributes:
+      label: What did you do?
+      placeholder: |
+        1. /lp creategroup mod
+        2. ...
+    validations: { required: true }
+  - type: textarea
+    id: result
+    attributes:
+      label: What happened, and what did you expect?
+      description: For a permission, include what /lp user <name> permission check <node> says.
+    validations: { required: true }
+  - type: textarea
+    id: log
+    attributes:
+      label: Log lines about luxperms
+      render: text

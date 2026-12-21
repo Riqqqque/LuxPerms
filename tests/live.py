@@ -1,0 +1,299 @@
+"""Live checks on a disposable server: python tests/live.py --server calcite.exe --accept-eula [suite ...]
+
+Every suite starts its own offline server on a free loopback port, under build/. They run one after
+another.
+"""
+import argparse
+import base64
+from pathlib import Path
+import random
+import subprocess
+import time
+import zlib
+
+from client import Client, offline_uuid
+from server import ROOT, Server
+
+ADMIN, PLAYER, OTHER = "LuxAdmin", "LuxPlayer", "LuxOther"
+
+
+def check(ok, what, detail=""):
+    if not ok:
+        raise AssertionError(f"{what}: {detail}")
+    print("  ok", what, flush=True)
+
+
+def code(*lines):
+    text = "\n".join(("luxperms-changes\t1",) + lines)
+    return base64.urlsafe_b64encode(zlib.compress(text.encode(), 9)).decode().rstrip("=")
+
+
+def healthy(server):
+    text = server.text()
+    for sign in ("(fault ", "Faulted", "crash-report", "failed in"):
+        assert sign not in text, "\n".join(line for line in text.splitlines() if sign in line)
+
+
+def can_use(player):
+    """Whether /gamemode runs. Changing to the mode they're in says nothing, so it changes twice."""
+    player.settle(.4)
+    said = player.run("gamemode adventure") + player.run("gamemode survival")
+    return any("commands.gamemode" in line for line in said)
+
+
+def permissions(args):
+    with Server(args.server, args.plugin, ops=[ADMIN]) as s:
+        a, p = Client(s.port, ADMIN).join(), Client(s.port, PLAYER).join()
+        node = "minecraft.command.gamemode"
+        check(a.can("gamemode") and a.can("lp"), "an operator keeps vanilla commands and /lp")
+        check(not p.can("gamemode") and not p.can("lp"), "a player starts with neither")
+        check(not can_use(p) and "command.unknown.command" in " ".join(p.run("lp info")), "and can't run them")
+        a.run("lp creategroup mod 10", "Created group mod")
+        a.run(f"lp group mod permission set {node}", "Set")
+        a.run(f"lp user {PLAYER} parent add mod", "Added")
+        check(can_use(p) and p.can("gamemode"), "a group's permission reaches its member")
+        a.run(f"lp user {PLAYER} permission set {node} false", "false")
+        check(not can_use(p) and not p.can("gamemode"), "a player's own denial wins")
+        why = " ".join(a.run(f"lp user {PLAYER} permission check {node}", "Set On"))
+        check("false" in why and f"Set On: {PLAYER}" in why, "check says why", why)
+        a.run(f"lp user {PLAYER} permission unset {node}", "Removed")
+        check(can_use(p), "unset gives the group's answer back")
+        why = " ".join(a.run(f"lp user {PLAYER} permission check {node}", "Set On"))
+        check("Set On: mod" in why, "check names the group", why)
+        a.run(f"lp user {PLAYER} permission set {node} false world=overworld", "in overworld")
+        check(not can_use(p), "a world setting applies there")
+        a.run(f"lp user {PLAYER} permission unset {node} world=overworld", "Removed")
+        a.run(f"lp user {PLAYER} permission set {node} false world=the_nether", "the_nether")
+        check(can_use(p), "and nowhere else")
+        a.run(f"execute in minecraft:the_nether run tp {PLAYER} 0 100 0")
+        check(not can_use(p), "until the player goes there")
+        a.run(f"execute in minecraft:overworld run tp {PLAYER} 0 -60 0")
+        a.run(f"lp user {PLAYER} clear", "Cleared")
+        check(not can_use(p), "clear takes everything away")
+        a.run(f"lp user {PLAYER} permission settemp {node} true 4s", "for 4s")
+        check(can_use(p), "a temporary permission works")
+        p.settle(5)
+        check(not can_use(p) and not p.can("gamemode"), "and runs out")
+        a.run(f"lp user {PLAYER} parent addtemp mod 4s", "for 4s")
+        check(can_use(p), "a temporary group works")
+        p.settle(5)
+        check(not can_use(p), "and runs out")
+        a.run("lp group default permission set minecraft.command.*", "Set")
+        check(can_use(p), "a wildcard on the default group reaches everyone")
+        a.run(f"lp group default permission set {node} false", "Set")
+        check(not can_use(p), "an exact denial beats the wildcard")
+        a.run("lp group default permission set minecraft.command.defaultgamemode false", "Set")
+        a.settle(1)
+        check(not can_use(a) and not a.can("defaultgamemode"), "and binds operators too")
+        a.run(f"lp user {ADMIN} permission set {node}", "Set")
+        check(can_use(a), "until they're given it themselves")
+        healthy(s)
+
+
+def staff(args):
+    """Who may use /lp, tracks, prefixes and tab completion."""
+    with Server(args.server, args.plugin, ops=[ADMIN]) as s:
+        a, p = Client(s.port, ADMIN).join(), Client(s.port, PLAYER).join()
+        a.run("lp group default permission set luxperms.use", "Set")
+        p.settle()
+        check("need luxperms.info" in " ".join(p.run("lp info", "need")), "luxperms.use alone opens nothing")
+        blocked = ["lp editor", "lp applyedits x", "lp creategroup x", "lp deletegroup default", f"lp user {PLAYER} info",
+                   f"lp user {PLAYER} permission set * true", f"lp user {PLAYER} parent add default", f"lp user {PLAYER} clear",
+                   f"lp user {PLAYER} clone {ADMIN}", "lp group default permission info", "lp group default setweight 5", "lp log",
+                   "lp search x", "lp import x", "lp export x", "lp listgroups", "lp listtracks", "lp createtrack t"]
+        for command in blocked:
+            check("need luxperms." in " ".join(p.run(command, "need luxperms.")), "refused: /" + command)
+        check(p.complete("lp ") == ["group", "help", "track", "user"], "tab hides what they can't use", p.suggestions)
+        a.run(f"lp user {PLAYER} permission set luxperms.user.info", "Set")
+        p.settle()
+        check(any("Player: " + PLAYER in line for line in p.run(f"lp user {PLAYER} info", "Inherits")), "one permission opens one command")
+        for name, weight in (("mod", 10), ("admin", 100)):
+            a.run(f"lp creategroup {name} {weight}", "Created")
+        a.run("lp createtrack staff", "Created")
+        for name in ("default", "mod", "admin"):
+            a.run(f"lp track staff append {name}", name)
+        a.run(f"lp user {PLAYER} promote staff", "from default to mod")
+        a.run(f"lp user {PLAYER} promote", "from mod to admin")
+        a.run(f"lp user {PLAYER} promote staff", "already at the top")
+        a.run(f"lp user {PLAYER} demote staff", "from admin to mod")
+        check(True, "promote and demote follow the track")
+        a.run('lp group mod meta setprefix "&b[Old] "', 'Set prefix')
+        a.run('lp group mod meta setprefix "&c[Old] " world=the_end', "in the_end")
+        a.run('lp group mod meta clear', "Cleared 2")
+        a.run('lp group mod meta setprefix 10 "&c[Mod] "', "Set prefix")
+        p.settle(1)
+        check("[Mod] " in " ".join(a.run(f"lp user {PLAYER} info", "Prefix")), "info shows the prefix")
+        o = Client(s.port, OTHER).join()
+        o.settle(1)
+        check(b"[Mod] " in o.info, "the tab list shows the prefix")
+        a.run("lp group mod meta removeprefix 10", "Removed prefix")
+        check(a.complete("lp user LuxP") == [PLAYER], "names complete", a.suggestions)
+        check(f"{PLAYER} parent add mod" in a.complete(f"lp user {PLAYER} parent add m"), "groups complete", a.suggestions)
+        check(f"{PLAYER} permission set minecraft.command.gamemode" in a.complete(f"lp user {PLAYER} permission set minecraft.command.game"),
+              "permissions complete", a.suggestions)
+        for command, reply in (("lp nope", "Unknown command"), ("lp group nope info", "No group called"), ("lp user Nobody info", "has joined"),
+                               ("lp creategroup Bad!Name", "Group names use"), ("lp deletegroup default", "can't be deleted"),
+                               ("lp group mod parent add mod", "already inherits"), (f"lp user {PLAYER} parent add", "Usage:"),
+                               (f"lp user {PLAYER} permission settemp a true soon", "Invalid duration"),
+                               (f"lp user {PLAYER} permission set a true nether", "world="), ("lp track staff append mod", "already on")):
+            a.run(command, reply)
+        check(True, "mistakes are explained")
+        a.run("lp info", "Deciding")
+        runs = next(r for r in a.messages if r[0][0] == "LuxPerms: ")
+        check(runs[0][1] == "aqua" and runs[1][1] == "green" and runs[2][:2] == (" | ", "gray"), "colors", runs)
+        a.run("lp help", "editor")
+        clicks = [event for runs in a.messages for _, _, event in runs if event]
+        check(clicks and all(e["action"] == "suggest_command" for e in clicks), "help fills the chat box and never runs anything")
+        healthy(s)
+
+
+def saved(args):
+    """Console use, restarts, renames, deletes, export and import."""
+    with Server(args.server, args.plugin) as s:
+        s.console("lp creategroup vip 5", "Created group vip")
+        s.console("lp group vip permission set minecraft.command.gamemode", "Set")
+        s.console("lp createtrack t", "Created")
+        s.console("lp track t append vip", "Set track")
+        early = offline_uuid(PLAYER)
+        s.console(f"lp user {early} parent add vip", "Added")
+        p = Client(s.port, PLAYER).join()
+        check(can_use(p) and p.can("gamemode"), "a player set up before their first join has it as they join")
+        s.console(f"lp user {PLAYER} permission set some.node", "Set")
+        s.console("lp group vip rename gold", "Renamed")
+        check(can_use(p), "a renamed group keeps its members")
+        s.console("lp group gold listmembers", PLAYER)
+        s.console("lp export backup.txt", "Exported to")
+        text = (s.work / "plugins/luxperms/files/backup.txt").read_text("utf8")
+        check("create\tgold" in text and str(early) in text and "add\tparent\tgold" in text and "track\tt\tgold" in text,
+              "export has groups, tracks and users")
+        s.console("lp deletegroup gold", "Deleted")
+        check(not can_use(p), "a deleted group gives nothing")
+        s.console("lp listtracks", "t: empty")
+        s.console(f"lp user {PLAYER} clear", "Cleared")
+        s.console("lp import backup.txt", "the changes from backup.txt")
+        check(can_use(p), "import brings it back")
+        for name in ("../x", "/etc/x", "a/b", ".hidden", "missing.txt"):
+            s.console("lp import " + name, "Can't read" if name == "missing.txt" else "plain file name")
+        check(True, "import refuses paths")
+        s.console("lp log", "Recent Changes")
+        healthy(s)
+        p.close()
+        folder = s.work
+    with Server(args.server, args.plugin, folder=folder) as s:
+        p = Client(s.port, PLAYER).join()
+        check(can_use(p) and p.can("gamemode"), "a restart keeps everything")
+        s.console("calcite plugin reload luxperms")
+        p.settle(3)
+        check(can_use(p), "a reload keeps everything", s.text()[-1500:])
+        healthy(s)
+
+
+def editor(args):
+    with Server(args.server, args.plugin, ops=[ADMIN]) as s:
+        a, p = Client(s.port, ADMIN).join(), Client(s.port, PLAYER).join()
+        a.run("lp editor", "Web Editor")
+        url = next(e["url"] for r in a.messages for _, _, e in r if e and e["action"] == "open_url")
+        packed = url.split("#")[1]
+        session = zlib.decompress(base64.urlsafe_b64decode(packed + "=" * (-len(packed) % 4))).decode().split("\n")
+        check(session[0] == "luxperms-session\t1" and f"user\t{offline_uuid(PLAYER)}\t{PLAYER}" in session, "the link holds the session")
+        small = code("create\tbuilder", "group\tbuilder", "add\tpermission\tminecraft.command.gamemode\ttrue\t0\t\t0",
+                     f"user\t{offline_uuid(PLAYER)}\t{PLAYER}", "add\tparent\tbuilder\ttrue\t0\t\t0")
+        check(len("/lp applyedits " + small) <= 256, "a small edit fits in chat", len(small))
+        a.run("lp applyedits " + small, "Applied the editor's changes: 2 to groups and 1 to users")
+        check(can_use(p), "applied edits work at once")
+        a.run("lp applyedits", "Paste Changes")
+        dialog = next(e["dialog"] for r in a.messages for _, _, e in r if e and e["action"] == "show_dialog")
+        check(dialog["inputs"][0]["max_length"] == 32000 and dialog["yes"]["action"]["template"] == "luxperms:lp applyedits $(code)",
+              "the paste box runs applyedits")
+        a.run("lp editor", "Web Editor")
+        url = [e["url"] for r in a.messages for _, _, e in r if e and e["action"] == "open_url"][-1]
+        web = subprocess.run(["node", str(Path(__file__).parent / "edit.mjs")], input=url, capture_output=True, text=True, check=True).stdout
+        a.run("lp applyedits " + web, "Applied")
+        shown = " ".join(a.run("lp group fromweb info", "[Web é]") + a.run("lp group fromweb meta info", "homes"))
+        check("From Web" in shown and "homes" in shown, "the website reads the link and the plugin takes its changes", shown)
+        rng = random.Random(4)
+        big = code("group\tbuilder", *(f"add\tpermission\tplugin{rng.randrange(10**9)}.{rng.randrange(10**9)}\ttrue\t0\t\t0" for _ in range(1400)))
+        check(20000 < len(big) <= 32000, "a big edit fits the paste box", len(big))
+        a.run("luxperms:lp applyedits " + big, "Applying the changes")
+        a.wait(lambda: any("1400 to groups" in line for line in a.chat), 10, "the big edit")
+        check(can_use(p), "and works")
+        a.run("lp applyedits " + code("group\tbuilder", *(f"+extra.{i}" for i in range(120))), "the limit is 1500")
+        a.run("lp editor", "Copy Session")
+        copied = next(e["value"] for r in a.messages for _, _, e in r if e and e["action"] == "copy_to_clipboard")
+        check(len(copied) > 1900, "a big session is copied instead of linked", len(copied))
+        everything = zlib.decompress(base64.urlsafe_b64decode(copied + "=" * (-len(copied) % 4))).decode()
+        subprocess.run(["node", str(Path(__file__).parent / "edit.mjs")], input=copied, capture_output=True, text=True, check=True)
+        check(everything.count("\n+plugin") == 1400, "and it holds everything")
+        a.run("lp group builder permission set one.more", "Set one.more")
+        for typed in ("lp ", "lp g", "lp gr", "lp group ", "lp group b", "lp group builder ", "lp group builder p", "lp group builder permission ",
+                      "lp group builder permission set m", "lp group builder permission set mi", "lp user ", "lp user L") * 2:
+            a.complete(typed)
+        a.run("lp group builder permission unset one.more", "Removed one.more")
+        check(can_use(p), "commands and suggestions keep up")
+        a.settle()
+        before = a.run("lp info", "Groups:")
+        loop = code("group\tdefault", "add\tparent\tbuilder\ttrue\t0\t\t0", "group\tbuilder", "add\tparent\tdefault\ttrue\t0\t\t0")
+        for bad, reply in (("hello", "code"), (small[:40], "incomplete"), (code("rm\tx"), "Unknown change"),
+                           (code("create\tx", "group\tnope"), "No group called"), (loop, "already inherits"),
+                           (code("delete\tdefault"), "can't be deleted"),
+                           (code("create\tx", "group\tx", "add\tpermission\ta\tmaybe\t0\t\t0"), "true or false"),
+                           (code("a" * 2_000_000), "too big")):
+            a.run("lp applyedits " + bad, reply)
+        after = a.run("lp info", "Groups:")
+        check(after == before, "bad codes change nothing", (before, after))
+        healthy(s)
+
+
+def ungranted(args):
+    """The plugin still loads, and says what to add, before the owner grants `providers`."""
+    with Server(args.server, args.plugin, ops=[ADMIN], granted=False) as s:
+        s.expect('grant = ["providers"]')
+        a, p = Client(s.port, ADMIN).join(), Client(s.port, PLAYER).join()
+        check("OFF" in " ".join(a.run("lp info", "capabilities.toml")), "info says it isn't deciding permissions")
+        check(a.can("gamemode") and not p.can("gamemode"), "vanilla rules still apply")
+        a.run("lp creategroup mod", "Created")
+        check("command.unknown.command" in " ".join(p.run("lp info")), "players can't use /lp")
+        healthy(s)
+
+
+def load(args):
+    """Many users and a big group."""
+    with Server(args.server, args.plugin, ops=[ADMIN]) as s:
+        lines = ["luxperms-changes\t1", "create\tbig", "group\tbig"]
+        lines += [f"add\tpermission\tplugin{i % 40}.feature{i}.use\ttrue\t0\t\t0" for i in range(args.nodes)]
+        for i in range(args.users):
+            lines += [f"user\t{offline_uuid(f'User{i}')}\tUser{i}", "add\tparent\tbig\ttrue\t0\t\t0", f"add\tpermission\town.node{i}\ttrue\t0\t\t0"]
+        folder = s.work / "plugins/luxperms/files"
+        folder.mkdir(parents=True, exist_ok=True)
+        (folder / "many.txt").write_text("\n".join(lines), "utf8")
+        start = time.monotonic()
+        s.console("lp import many.txt")
+        s.expect(f"and {args.users} to users", 60)
+        print(f"  {args.users} users and {args.nodes} group permissions imported in {time.monotonic() - start:.1f} s")
+        a, p = Client(s.port, ADMIN).join(), Client(s.port, "User1").join()
+        a.run("lp group big permission set minecraft.command.gamemode", "Set")
+        check(can_use(p), "a member of the big group has its permissions")
+        for command, reply in (("lp info", "Users:"), ("lp editor", "Web Editor"), ("lp group big listmembers", "Members"),
+                               ("lp search own.node5", "Set For"), ("lp user User7 permission set x.y", "Set"),
+                               ("lp group big permission info 3", "Page: 3"), ("lp creategroup late", "Created")):
+            a.run(command, reply)
+        check(True, "every command still answers")
+        healthy(s)
+
+
+SUITES = {f.__name__: f for f in (permissions, staff, saved, editor, ungranted, load)}
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--server", required=True, type=Path, help="Calcite server executable")
+    parser.add_argument("--plugin", type=Path, default=ROOT / "dist/luxperms.calcite")
+    parser.add_argument("--users", type=int, default=1000)
+    parser.add_argument("--nodes", type=int, default=500)
+    parser.add_argument("--accept-eula", action="store_true", required=True,
+                        help="you agree to the Minecraft EULA (https://aka.ms/MinecraftEULA) for the test servers")
+    parser.add_argument("suites", nargs="*", metavar="suite", help=", ".join(SUITES))
+    args = parser.parse_args()
+    for name in args.suites or SUITES:
+        print(name, flush=True)
+        SUITES[name](args)
+    print("PASS")

@@ -1,0 +1,52 @@
+// What other plugins can ask, documented in docs/api.md. Copy the declarations you call.
+module service
+
+import calcite.{AbiError, GlobalCtx, Player, RegionCtx}
+import calcite.attrs.{export_fn, export_service, nbt, service_fn}
+import store.{Shown}
+
+/// How a player is shown and grouped.
+@nbt
+pub struct PlayerRank {
+    /// False until the player has fully joined.
+    pub ready: bool = false
+    pub group: String = ""
+    pub groups: List<String> = List<String>()
+    /// As stored, with `&` color codes.
+    pub prefix: String = ""
+    pub suffix: String = ""
+}
+
+@service_fn(service: "luxperms", version: "1.0.0", index: 0, answer: "PlayerRank")
+pub struct GetRank {
+    pub player: u64
+}
+
+/// A meta value, or an empty string where it isn't set.
+@service_fn(service: "luxperms", version: "1.0.0", index: 1, answer: "String")
+pub struct GetMeta {
+    pub player: u64
+    pub key: String
+}
+
+@export_service("luxperms", version: "1.0.0")
+pub struct LuxPermsService {
+    rank: ServeRank
+    meta: ServeMeta
+}
+
+@export_fn
+pub fn serve_rank(ctx: RegionCtx, q: GetRank) -> PlayerRank ! AbiError {
+    let s = try Shown.of(ctx, Player { raw: q.player })
+    return PlayerRank { ready: s.ready, group: s.group.copy(), groups: s.groups.copy(), prefix: s.prefix.copy(), suffix: s.suffix.copy() }
+}
+
+@export_fn
+pub fn serve_meta(ctx: RegionCtx, q: GetMeta) -> String ! AbiError {
+    let s = try Shown.of(ctx, Player { raw: q.player })
+    for line in s.meta {
+        let split = line.find("\t") else continue
+        if line[..split] == q.key.to_lower_root() { return line[split + 1..] }
+    }
+    return String()
+}

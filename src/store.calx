@@ -1,0 +1,446 @@
+// What the plugin keeps: groups and tracks in one record, a record per user, and each online
+// player's worked out permissions for the session.
+module store
+
+import calcite.{AbiError, World, DATA_OWNER_GLOBAL, DATA_OWNER_PLAYER, GlobalCtx, LIFETIME_SAVED, LIFETIME_SESSION, LOG_LEVEL_ERROR, Player, RegionCtx, STATUS_BAD_LAYOUT, Uuid}
+import calcite.attrs.{Owner, config, save, session, task}
+import calcite.kit.{TaskOn}
+import chat.{markup}
+import model.{COMMANDS, DEFAULT_GROUP, Group, Node, State, User, fields_of, names_of, next_expiry, push_node, parents_of, primary_group, stored_node, read_state, resolve, state_text, with_default, worlds_in, world_key}
+import std.bytes
+
+@config
+pub struct Config {
+    /// The web editor's address. Host the editor folder yourself to use your own.
+    pub editor_url: String = "https://riqqqque.github.io/LuxPerms/editor/"
+    /// Show prefixes in chat, in the tab list and above players. Turn it off if another plugin does.
+    pub show_prefixes: bool = true
+    /// The most settings all groups together may get from the editor or an import. Raise
+    /// tick-budget-ms under [plugins.luxperms] in plugins/capabilities.toml along with it.
+    pub max_settings: i32 = 1500
+}
+
+/// The next time something expires, or 0.
+@save(per: Owner.Global)
+pub struct Clock {
+    pub next: i64 = 0
+}
+
+/// The latest changes: time, who and what on a line each, newest last.
+@save(per: Owner.Global)
+pub struct History {
+    pub lines: List<String> = List<String>()
+}
+
+/// What other plugins read about an online player, kept beside their permissions.
+@session(per: Owner.Player)
+pub struct Shown {
+    pub ready: bool = false
+    pub group: String = ""
+    pub groups: List<String> = List<String>()
+    pub prefix: String = ""
+    pub suffix: String = ""
+    pub meta: List<String> = List<String>()
+}
+
+/// Players whose permissions are being worked out again.
+@session(per: Owner.Global)
+pub struct Queue {
+    pub players: List<i64> = List<i64>()
+    pub running: bool = false
+}
+
+pub struct IndexEntry {
+    pub uuid: String
+    pub name: String
+    pub groups: List<String>
+    pub expiry: i64
+}
+
+const RESOLVED: str = "Resolved"
+
+/// Every group and track: the revision, then the text model.calx writes.
+const PERMISSIONS: str = "Permissions"
+
+/// Users with settings of their own: UUID, name, groups and next expiry on a line each.
+const INDEX: str = "Index"
+const HISTORY: usize = 200
+
+/// How many players a tick works out, and how many bytes of rules it may write before it stops.
+const REFRESH_BATCH: usize = 10
+const REFRESH_SIZE: usize = 16000
+
+fn broken(ctx: GlobalCtx, what: String) -> AbiError {
+    if let err(e) = ctx.log(LOG_LEVEL_ERROR, "Stored permissions can't be read: {what}") { return e }
+    return AbiError { code: STATUS_BAD_LAYOUT }
+}
+
+pub fn now(ctx: GlobalCtx) -> i64 ! AbiError {
+    return (try ctx.server_now_millis()) / 1000
+}
+
+// --- groups and tracks ---------------------------------------------------------------------------
+
+pub fn load_state(ctx: GlobalCtx) -> State ! AbiError {
+    return match read_permissions(try ctx.data_read(DATA_OWNER_GLOBAL, 0, LIFETIME_SAVED, PERMISSIONS)) { ok(v) => v, err(e) => fail broken(ctx, e) }
+}
+
+fn read_permissions(record: List<u8>) -> State ! String {
+    var s = State()
+    // The revision comes first, as 8 bytes.
+    if record.len() > HEADER + 8 {
+        s = try read_state(record, HEADER + 8, record.len() - 1, i64.wrap(bytes.u64_be(record, HEADER)))
+    }
+    if not s.groups.contains(DEFAULT_GROUP) { s.groups.insert(DEFAULT_GROUP, Group { name: DEFAULT_GROUP }) }
+    return s
+}
+
+/// Stores groups and tracks, and works out everyone online again.
+pub fn save_state(ctx: GlobalCtx, s: State) ! AbiError {
+    try write_state(ctx, s)
+    try refresh_all(ctx)
+}
+
+/// Stores groups and tracks, for a change that isn't finished.
+pub fn write_state(ctx: GlobalCtx, s: State) ! AbiError {
+    var text = List<u8>()
+    bytes.put_u64_be(mut text, u64.wrap(s.revision + 1))
+    text.extend(state_text(s).to_bytes())
+    try ctx.data_write(DATA_OWNER_GLOBAL, 0, LIFETIME_SAVED, PERMISSIONS, text_record(text))
+    try set_clock(ctx, s, try index_lines(ctx))
+}
+
+// --- text records --------------------------------------------------------------------------------
+// Long text is one byte array in a record. A list of strings costs the plugin's time for each.
+
+/// Where the text of a text record starts, which ends a byte before the record does.
+pub const HEADER: usize = 9
+
+/// A compound that holds `text` as a byte array called `t`.
+pub fn text_record(text: List<u8>) -> List<u8> {
+    var out: List<u8> = [10]
+    put_bytes(mut out, "t", text)
+    out.push(0)
+    return out
+}
+
+/// Adds a byte array called `name` to an open compound.
+fn put_bytes(out: mut List<u8>, name: String, data: List<u8>) {
+    out.push(7)
+    bytes.put_u16_be(mut out, u16.wrap(name.len()))
+    out.extend(name.to_bytes())
+    bytes.put_u32_be(mut out, u32.wrap(data.len()))
+    out.extend(data)
+}
+
+fn lines_of(record: List<u8>) -> List<String> {
+    var out = List<String>()
+    if record.len() <= HEADER + 1 { return out }
+    let text = String.from_utf8(record[HEADER..record.len() - 1]) else return out
+    for line in text.split("\n") { out.push(line.copy()) }
+    return out
+}
+
+fn set_clock(ctx: GlobalCtx, s: State, lines: List<String>) ! AbiError {
+    var next: i64 = 0
+    for (_, g) in s.groups {
+        let at = next_expiry(g.nodes)
+        if at > 0 and (next == 0 or at < next) { next = at }
+    }
+    for line in lines {
+        if is_lasting(line) { continue }
+        let u = entry_of(line) else continue
+        if u.expiry > 0 and (next == 0 or u.expiry < next) { next = u.expiry }
+    }
+    if (try Clock.of(ctx)).next != next { try Clock { next: next }.put(ctx) }
+}
+
+// --- users ---------------------------------------------------------------------------------------
+
+pub fn uuid_text(u: Uuid) -> String {
+    var raw = List<u8>()
+    bytes.put_u64_be(mut raw, u.most)
+    bytes.put_u64_be(mut raw, u.least)
+    let hex = bytes.hex(raw)
+    return "{hex[..8]}-{hex[8..12]}-{hex[12..16]}-{hex[16..20]}-{hex[20..]}"
+}
+
+pub fn read_uuid(text: String) -> Uuid? {
+    let raw = bytes.from_hex(text.replace("-", "").to_lower_root()) else return none
+    if raw.len() != 16 { return none }
+    return some(Uuid { most: bytes.u64_be(raw, 0), least: bytes.u64_be(raw, 8) })
+}
+
+/// The index's lines, which start with a UUID.
+pub fn index_lines(ctx: GlobalCtx) -> List<String> ! AbiError {
+    return lines_of(try ctx.data_read(DATA_OWNER_GLOBAL, 0, LIFETIME_SAVED, INDEX))
+}
+
+/// Reads one of `index_lines`. With thousands of users only the lines that matter should be read.
+pub fn entry_of(line: String) -> IndexEntry? {
+    let f = fields_of(line)
+    if f.len() != 4 { return none }
+    return some(IndexEntry { uuid: f[0].copy(), name: f[1].copy(), groups: names_of(f[2]), expiry: i64.parse(f[3]) ?? 0 })
+}
+
+/// The name on one of `index_lines`.
+pub fn entry_name(line: String) -> String {
+    if line.len() < 38 { return "" }
+    let rest = line[37..]
+    let end = rest.find("\t") else return ""
+    return rest[..end]
+}
+
+/// Whether nothing of theirs expires.
+pub fn is_lasting(line: String) -> bool {
+    return line.ends_with("\t0")
+}
+
+/// The record of a user's own: their name, then their nodes, a line each.
+const HOLDER: str = "Holder"
+
+/// A user's name and nodes out of their record.
+fn read_user(record: List<u8>) -> (String, List<Node>) ! String {
+    var name = String()
+    var nodes = List<Node>()
+    let lines = lines_of(record)
+    for i in 0..lines.len() {
+        if i == 0 { name = lines[0].copy() } else if not lines[i].is_empty() { nodes.push(try stored_node(lines[i])) }
+    }
+    return (name, nodes)
+}
+
+pub fn load_user(ctx: GlobalCtx, id: Uuid, name: String) -> User ! AbiError {
+    let (stored, nodes) = match read_user(try ctx.player_data_read(id, HOLDER)) { ok(v) => v, err(e) => fail broken(ctx, e) }
+    return User { uuid: uuid_text(id), name: if name.is_empty() { stored } else { name.copy() }, nodes: nodes }
+}
+
+/// Stores users and works out the online ones again.
+pub fn save_users(ctx: GlobalCtx, s: State, users: List<User>) ! AbiError {
+    if users.is_empty() { return }
+    var kept = Set<String>()
+    for u in users {
+        let id = read_uuid(u.uuid) else continue
+        var text = "{u.name}\n"
+        for n in u.nodes { push_node(mut text, n) }
+        try ctx.player_data_write(id, HOLDER, text_record(text.to_bytes()))
+        kept.insert(u.uuid.copy())
+        if let ok(p) = ctx.player_by_uuid(id) {
+            if try ctx.player_online(p) { try refresh(ctx, [p]) }
+        }
+    }
+    var lines = List<String>()
+    for line in try index_lines(ctx) {
+        if not kept.contains(line[..36]) { lines.push(line.copy()) }
+    }
+    for u in users {
+        if not u.nodes.is_empty() {
+            lines.push("{u.uuid}\t{u.name}\t{parents_of(s, with_default(u.nodes)).join(",")}\t{next_expiry(u.nodes)}")
+        }
+    }
+    try ctx.data_write(DATA_OWNER_GLOBAL, 0, LIFETIME_SAVED, INDEX, text_record(lines.join("\n").to_bytes()))
+    try set_clock(ctx, s, lines)
+}
+
+// --- history -------------------------------------------------------------------------------------
+
+pub fn note(ctx: GlobalCtx, who: String, what: String) ! AbiError {
+    var h = try History.of(ctx)
+    h.lines.push("{try now(ctx)}\t{who}\t{what.replace("\t", " ")}")
+    while h.lines.len() > HISTORY { _ = h.lines.remove(0) }
+    try h.put(ctx)
+}
+
+// --- online players ------------------------------------------------------------------------------
+
+/// Works out what a player has and keeps it for `answer`. Runs in the global instance for changes
+/// and in the player's region as they join.
+fn build(s: State, nodes: List<Node>, at: i64) -> (List<u8>, Shown) {
+    let mine = with_default(nodes)
+    var record: List<u8> = [10]
+    let everywhere = resolve(s, mine, "", at)
+    put_bytes(mut record, "w", rules(everywhere.permissions))
+    for world in worlds_in(s, mine) {
+        put_bytes(mut record, "w{world}", rules(resolve(s, mine, world, at).permissions))
+    }
+    var shown = Shown { ready: true, group: primary_group(s, nodes), groups: everywhere.groups.copy(), prefix: everywhere.prefix.copy(), suffix: everywhere.suffix.copy() }
+    for (key, value) in everywhere.meta { shown.meta.push("{key}\t{value}") }
+    record.push(0)
+    return (record, shown)
+}
+
+fn rules(permissions: List<(String, bool)>) -> List<u8> {
+    var out = String()
+    for (key, value) in permissions {
+        out.push_str(if value { "+" } else { "-" })
+        out.push_str(key)
+        out.push_str("\n")
+    }
+    return out.to_bytes()
+}
+
+pub fn refresh_all(ctx: GlobalCtx) ! AbiError {
+    var players = List<Player>()
+    // There's no player list yet while the server starts.
+    let online = match ctx.server_players() { ok(v) => v, err(_) => return }
+    for info in online { players.push(Player { raw: info.player }) }
+    try refresh(ctx, players)
+}
+
+pub fn refresh(ctx: GlobalCtx, players: List<Player>) ! AbiError {
+    var q = try Queue.of(ctx)
+    for p in players {
+        if not q.players.contains(i64.wrap(p.raw)) { q.players.push(i64.wrap(p.raw)) }
+    }
+    if not q.running {
+        q.running = true
+        _ = try Recompute.after(ctx, TaskOn.Global, 1, 0, [])
+    }
+    try q.put(ctx)
+}
+
+/// Works through the queue a few players a tick, then has the server ask again.
+@task
+pub fn recompute(ctx: GlobalCtx, _captures: List<u8>) ! AbiError {
+    var q = try Queue.of(ctx)
+    if q.players.is_empty() {
+        q.running = false
+        try q.put(ctx)
+        // Refused where another plugin answers for permissions, which `/lp info` shows.
+        if let err(_) = ctx.permission_invalidate() { return }
+        return
+    }
+    let s = try load_state(ctx)
+    let cfg = try Config.get(ctx)
+    let at = try now(ctx)
+    var done: usize = 0
+    var size: usize = 0
+    // Most players have the same settings as someone else, usually none but a group.
+    var known = Map<String, (List<u8>, Shown)>()
+    while done < REFRESH_BATCH and size < REFRESH_SIZE and not q.players.is_empty() {
+        done += 1
+        let p = Player { raw: u64.wrap(q.players.remove(0)) }
+        if not (try ctx.player_online(p)) { continue }
+        let user = try load_user(ctx, try ctx.player_uuid(p), "")
+        var same_as = String()
+        for n in user.nodes {
+            push_node(mut same_as, n)
+        }
+        if not known.contains(same_as) {
+            known.insert(same_as.copy(), build(s, user.nodes, at))
+            size += known[same_as].0.len()
+        }
+        let (record, shown) = known[same_as].copy()
+        try ctx.data_write(DATA_OWNER_PLAYER, p.raw, LIFETIME_SESSION, RESOLVED, record)
+        let old = try Shown.of(ctx, p)
+        try shown.put(ctx, p)
+        if cfg.show_prefixes and old.prefix != shown.prefix { try ctx.player_set_prefix(p, fitted(shown.prefix)) }
+    }
+    try q.put(ctx)
+    _ = try Recompute.after(ctx, TaskOn.Global, 1, 0, [])
+}
+
+/// A prefix as markup, or as much of it as the server takes.
+fn fitted(prefix: String) -> String {
+    let full = markup(prefix)
+    return if full.len() <= 256 { full } else { String() }
+}
+
+/// A player's permissions from their region, for the moments before `recompute` has run.
+fn build_here(ctx: RegionCtx, p: Player) -> (List<u8>, Shown) ! AbiError {
+    let saved = try ctx.data_read(DATA_OWNER_GLOBAL, 0, LIFETIME_SAVED, PERMISSIONS)
+    let bad = AbiError { code: STATUS_BAD_LAYOUT }
+    let s = match read_permissions(saved) { ok(v) => v, err(_) => fail bad }
+    let (_, nodes) = match read_user(try ctx.data_read(DATA_OWNER_PLAYER, p.raw, LIFETIME_SAVED, HOLDER)) { ok(v) => v, err(_) => fail bad }
+    return build(s, nodes, (try ctx.server_now_millis()) / 1000)
+}
+
+pub fn joined(ctx: RegionCtx, p: Player) ! AbiError {
+    let (record, shown) = try build_here(ctx, p)
+    try ctx.data_write(DATA_OWNER_PLAYER, p.raw, LIFETIME_SESSION, RESOLVED, record)
+    try shown.put(ctx, p)
+    if (try Config.get(ctx)).show_prefixes and not shown.prefix.is_empty() { try ctx.player_set_prefix(p, fitted(shown.prefix)) }
+}
+
+/// The server's question: 1 has it, 0 doesn't, 2 leaves it to the node's default.
+pub fn answer(ctx: RegionCtx, p: Player, node: List<u8>) -> u8 ! AbiError {
+    var record = try ctx.data_read(DATA_OWNER_PLAYER, p.raw, LIFETIME_SESSION, RESOLVED)
+    if record.is_empty() { record = (try build_here(ctx, p)).0 }
+    // Read in place, since this runs hundreds of times as a player joins. The record is a compound
+    // of byte arrays: a type, a name with a 2 byte length, then a 4 byte length and the rules.
+    var at: usize = 1
+    var from: usize = 0
+    var to: usize = 0
+    var world = List<u8>()
+    var asked = false
+    while at + 3 <= record.len() and record[at] != 0 {
+        let name = usize(bytes.u16_be(record, at + 1))
+        let start = at + 3 + name + 4
+        let end = start + usize(bytes.u32_be(record, start - 4))
+        if name == 1 {
+            from = start
+            to = end
+        } else {
+            if not asked {
+                asked = true
+                let place = try ctx.player_location(p)
+                world = world_key(try ctx.world_name(World { raw: place.world })).to_bytes()
+            }
+            if same(record, at + 4, world, name - 1) {
+                from = start
+                to = end
+                break
+            }
+        }
+        at = end
+    }
+    return match_rules(record, from, to, node)
+}
+
+fn same(a: List<u8>, at: usize, b: List<u8>, size: usize) -> bool {
+    if b.len() != size { return false }
+    for i in 0..size {
+        if a[at + i] != b[i] { return false }
+    }
+    return true
+}
+
+fn starts(a: List<u8>, prefix: List<u8>) -> bool {
+    return a.len() >= prefix.len() and same(a, 0, prefix, prefix.len())
+}
+
+/// As `model.decide`, over the stored bytes.
+fn match_rules(b: List<u8>, from: usize, to: usize, node: List<u8>) -> u8 {
+    var result: u8 = 2
+    var best: usize = 0
+    var found = false
+    let command = starts(node, COMMANDS.to_bytes())
+    var at = from
+    while at < to {
+        let value: u8 = if b[at] == 43 { 1 } else { 0 }
+        at += 1
+        var i: usize = 0
+        while at + i < to and i < node.len() and b[at + i] == node[i] and b[at + i] != 10 { i += 1 }
+        let stop = at + i
+        if stop < to and b[stop] == 10 and i == node.len() { return value }
+        // A command's key covers its parts, as `model.closeness` has it.
+        if command and i > COMMANDS.len() and stop < to and b[stop] == 10 and node[i] == 46 and i > best {
+            best = i
+            found = true
+            result = value
+        }
+        // A wildcard matches where the key ends in `*` right after the shared part, which has to
+        // be empty or end in a dot.
+        if stop + 1 < to and b[stop] == 42 and b[stop + 1] == 10 and (i == 0 or b[stop - 1] == 46) and i < node.len() {
+            if not found or i > best {
+                best = i
+                found = true
+                result = value
+            }
+        }
+        at = stop
+        while at < to and b[at] != 10 { at += 1 }
+        at += 1
+    }
+    return result
+}

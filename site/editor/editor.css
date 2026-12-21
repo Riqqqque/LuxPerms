@@ -1,0 +1,85 @@
+html, body { height: 100%; }
+body { display: flex; flex-direction: column; }
+.top { display: flex; align-items: center; gap: 16px; padding: 10px 18px; background: var(--sky); }
+.brand { display: flex; align-items: center; gap: 10px; color: var(--ink); font-weight: 700; font-size: 20px; text-decoration: none; }
+.state { flex: 1; font-size: 14px; }
+.tools, .row { display: flex; flex-wrap: wrap; gap: 8px; }
+.editor { flex: 1; min-height: 0; display: grid; grid-template-columns: 270px minmax(0, 1fr); }
+nav { background: var(--sunk); padding: 14px; overflow-y: auto; }
+nav h2 { font-size: 15px; display: flex; justify-content: space-between; align-items: center; margin: 18px 0 6px; }
+nav h2 button { min-height: 32px; padding: 2px 10px; font-size: 14px; }
+nav ul { list-style: none; margin: 0; padding: 0; }
+nav li button { width: 100%; justify-content: space-between; background: none; border-color: transparent; font-weight: 500; padding: 6px 10px; min-height: 38px; text-align: left; }
+nav li button span:first-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+nav li button[aria-current] { background: var(--panel); border-color: var(--line); font-weight: 700; }
+nav li small { color: var(--soft); flex: none; }
+nav p { color: var(--soft); font-size: 14px; margin: 4px 10px; }
+#view { padding: 22px 26px 60px; overflow-y: auto; }
+.head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 18px; }
+.head h1 { font-size: 32px; overflow-wrap: anywhere; }
+.head small { display: block; font: 13px var(--mono); color: var(--soft); letter-spacing: 0; margin-top: 6px; }
+input, select, textarea { font: inherit; color: var(--ink); background: var(--panel); border: 1px solid var(--line); border-radius: 6px; padding: 8px 10px; min-height: 42px; width: 100%; }
+textarea { font-family: var(--mono); font-size: 14px; resize: vertical; }
+label { font-size: 14px; font-weight: 600; color: var(--aqua); }
+.fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 14px; margin-bottom: 26px; }
+.preview { background: #1e1e1e; color: #fff; font-family: var(--mono); font-size: 14px; border-radius: 6px; padding: 6px 10px; margin-top: 6px; white-space: pre-wrap; overflow-wrap: anywhere; }
+.block { margin-bottom: 30px; }
+.block > h2 { font-size: 20px; margin-bottom: 10px; }
+.chips { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.chip { display: inline-flex; align-items: center; gap: 6px; background: var(--panel); border: 1px solid var(--line); border-radius: 6px; padding-left: 12px; min-height: 42px; }
+.chip button { border: 0; background: none; padding: 4px 10px; min-height: 38px; }
+.chip > button:first-child { padding: 4px 0; font-weight: 600; }
+.chips select { width: auto; }
+.chip small { color: var(--soft); }
+.nodes { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; overflow: hidden; }
+.nodes .line { display: grid; grid-template-columns: minmax(0, 1fr) 84px 130px 130px 44px; gap: 8px; align-items: center; padding: 4px 6px 4px 14px; border-bottom: 1px solid var(--line); }
+.nodes .line:last-child { border-bottom: 0; }
+.nodes .line > code { overflow-wrap: anywhere; font-size: 15px; }
+.nodes .names { color: var(--aqua); font-size: 14px; font-weight: 600; background: var(--sunk); padding-block: 8px; }
+.nodes .line input { border-color: transparent; background: none; min-height: 38px; font-size: 14px; padding: 6px; }
+.nodes .line input:hover, .nodes .line input:focus { border-color: var(--line); }
+.toggle { font-family: var(--mono); min-height: 36px; padding: 4px 8px; background: none; border-color: currentColor; }
+.true { color: var(--yes); }
+.false { color: var(--no); }
+.drop { border: 0; background: none; min-height: 38px; padding: 0; color: var(--soft); font-size: 20px; }
+.drop:hover { color: var(--no); }
+.empty { padding: 18px 14px; margin: 0; color: var(--soft); }
+.add { display: grid; grid-template-columns: minmax(0, 1fr) 110px auto; gap: 8px; margin-bottom: 10px; }
+.filter { max-width: 260px; }
+.between { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 10px; margin-bottom: 10px; }
+.between h2 { font-size: 20px; }
+.steps { list-style: none; margin: 0 0 12px; padding: 0; max-width: 520px; }
+.steps li { display: grid; grid-template-columns: 34px minmax(0, 1fr) auto auto auto; align-items: center; gap: 6px; background: var(--panel); border: 1px solid var(--line); border-radius: 6px; padding: 4px 6px 4px 12px; margin-bottom: 6px; }
+.steps button { min-height: 38px; padding: 4px 10px; }
+.steps b { color: var(--aqua); }
+.danger { color: var(--no); }
+.start { max-width: 660px; margin: 7vh auto; padding: 0 18px 40px; }
+.start h1 { font-size: 40px; }
+.start h2 { font-size: 22px; margin-top: 44px; }
+.start textarea { margin: 6px 0 0; }
+.problem { color: var(--no); min-height: 1.5em; margin: 6px 0; }
+dialog { background: var(--panel); color: var(--ink); border: 1px solid var(--line); border-radius: 10px; padding: 24px; width: min(560px, calc(100vw - 32px)); }
+dialog::backdrop { background: rgb(0 0 0 / .55); }
+dialog h2 { font-size: 24px; margin-bottom: 12px; }
+dialog .row { margin-top: 18px; }
+dialog textarea { margin-top: 8px; }
+dialog p { margin: 0 0 12px; }
+dialog ul { padding-left: 20px; }
+#toast { position: fixed; left: 50%; bottom: 22px; translate: -50% 0; background: var(--ink); color: var(--bg); border-radius: 6px; padding: 10px 16px; opacity: 0; pointer-events: none; }
+#toast.on { opacity: 1; }
+@media (max-width: 760px) {
+  body { height: auto; }
+  .top { flex-wrap: wrap; gap: 8px 12px; padding: 10px 14px; }
+  .state { flex-basis: 45%; }
+  .editor { grid-template-columns: minmax(0, 1fr); }
+  nav { max-height: 38vh; }
+  #view { padding: 18px 14px 50px; overflow: visible; }
+  .nodes .names { display: none; }
+  .nodes .line { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) 84px 44px; padding: 8px 8px 8px 12px; }
+  .nodes .line > code { grid-column: 1 / 4; grid-row: 1; }
+  .nodes .line .drop { grid-column: 4; grid-row: 1; }
+  .nodes .line input { border-color: var(--line); }
+  .nodes .line .toggle { grid-column: 3; grid-row: 2; }
+  .add { grid-template-columns: minmax(0, 1fr) 90px; }
+  .add button { grid-column: 1 / -1; }
+}
