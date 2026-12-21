@@ -1,5 +1,6 @@
 """Starts a disposable, offline, loopback-only Calcite server with LuxPerms installed."""
 import json
+import os
 from pathlib import Path
 import shutil
 import socket
@@ -29,6 +30,7 @@ motd=LuxPerms tests
 
 class Server:
     def __init__(self, host, plugin, ops=(), granted=True, folder=None):
+        budget = os.environ.get("LUX_BUDGET_MS", "50")
         self.host = Path(host).resolve()
         if folder:
             self.work = folder
@@ -39,7 +41,8 @@ class Server:
             plugins.mkdir()
             shutil.copyfile(plugin, plugins / "luxperms.calcite")
             if granted:
-                (plugins / "capabilities.toml").write_text('[plugins.luxperms]\ngrant = ["providers"]\n', "utf8")
+                (plugins / "capabilities.toml").write_text(
+                    '[plugins.luxperms]\ngrant = ["providers"]\n' + f"tick-budget-ms = {budget}\n", "utf8")
             (self.work / "eula.txt").write_text("eula=true\n", "utf8")
             (self.work / "calcite.properties").write_text("auto-update=off\nchunk-workers=1\nheartbeat=false\n", "utf8")
             (self.work / "ops.json").write_text(json.dumps([

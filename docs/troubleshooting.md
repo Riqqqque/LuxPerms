@@ -12,6 +12,6 @@
 
 **It says the groups would hold too many settings.** Use wildcards, or raise the limit as [Large servers](install.md#large-servers) explains.
 
-**The server disabled the plugin after 5 faults.** The game's own rules apply until you restart. Please [report it](https://github.com/Riqqqque/LuxPerms/issues/new/choose) with the lines about `luxperms` from the log, and raise `tick-budget-ms` in the meantime.
+**The server disabled the plugin after 5 faults.** The game's own rules apply until you restart. If the log says it `ran past its budget`, add `tick-budget-ms = 50` as [Installing](install.md) shows. If it was there, or the log says something else, please [report it](https://github.com/Riqqqque/LuxPerms/issues/new/choose) with the lines about `luxperms`.
 
 **I locked myself out.** The console can run every `/lp` command. `lp user <name> clear` removes everything set for you.

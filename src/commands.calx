@@ -1037,7 +1037,7 @@ pub struct Import {
 }
 
 const TEXT: str = "ImportText"
-const BATCH: usize = 150
+const BATCH: usize = 40
 
 /// The longest code that's unpacked as the command runs.
 const SHORT: usize = 3000

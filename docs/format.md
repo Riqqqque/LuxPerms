@@ -42,7 +42,7 @@ Settings belong to the group or user above them.
 
 ## Changes
 
-What the editor gives back, and what `/lp export` writes. Lines apply in order. In a code of up to 150 lines, one bad line stops all of it.
+What the editor gives back, and what `/lp export` writes. Lines apply in order. In a code of up to 40 lines, one bad line stops all of it.
 
 ```
 luxperms-changes	1
