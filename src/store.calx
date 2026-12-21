@@ -15,8 +15,8 @@ pub struct Config {
     pub editor_url: String = "https://riqqqque.github.io/LuxPerms/editor/"
     /// Show prefixes in chat, in the tab list and above players. Turn it off if another plugin does.
     pub show_prefixes: bool = true
-    /// The most settings all groups together may get from the editor or an import. Raise
-    /// tick-budget-ms under [plugins.luxperms] in plugins/capabilities.toml along with it.
+    /// The most settings all groups together may get from the editor or an import. More than this
+    /// may not fit in the time the server gives a plugin.
     pub max_settings: i32 = 1500
 }
 

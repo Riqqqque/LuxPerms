@@ -30,7 +30,7 @@ motd=LuxPerms tests
 
 class Server:
     def __init__(self, host, plugin, ops=(), granted=True, folder=None):
-        budget = os.environ.get("LUX_BUDGET_MS", "50")
+        budget = os.environ.get("LUX_BUDGET_MS", "10")
         self.host = Path(host).resolve()
         if folder:
             self.work = folder

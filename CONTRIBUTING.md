@@ -50,7 +50,7 @@ Each suite starts a throwaway server under `build/`, on your computer only, and 
 
 ## Things to know
 
-- All of the plugin's work in one tick shares `tick-budget-ms`, which is 10 unless the owner sets it. Going over is a fault, and five in a minute disable the plugin. Avoid reading every user, or saving groups more than once, in one call. The `load` and `editor` suites catch most of this. Set `LUX_BUDGET_MS=10` to run them with the default.
+- All of the plugin's work in one tick shares 10 ms, and the server's own permission checks use up to half of that. Going over is a fault, and five in a minute disable the plugin. Avoid reading every user, or saving groups more than once, in one call. The `load` and `editor` suites catch most of this. Set `LUX_BUDGET_MS=5` to see how a slower processor would do.
 - The server doesn't let the plugin that answers permission checks ask one, so `/lp` looks up its own rules.
 - `site/editor/format.js` and `src/editor.calx` must agree. If you change the format, change both, and [docs/format.md](docs/format.md).
 - In messages, labels are aqua, values and commands green, and errors red. Commands in chat fill in the player's chat box and never run by themselves.

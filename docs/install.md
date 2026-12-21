@@ -9,7 +9,6 @@ You need the Calcite nightly of 2026-12-21 or later, on Minecraft Java 26.4.1. P
    ```toml
    [plugins.luxperms]
    grant = ["providers"]
-   tick-budget-ms = 50
    ```
 
 4. Start the server and run `/lp info`.
@@ -34,11 +33,11 @@ The server writes `plugins/luxperms/config.toml` when it first starts. Run `/cal
 
 ## Large servers
 
-`tick-budget-ms` is the most time LuxPerms may take in one tick. Everyday work needs a fraction of a millisecond. Only large edits and imports take longer, and those are spread over many ticks.
+Calcite gives each plugin 10 ms of every tick, and keeps asking the permission plugin about each online player's commands so that their list stays right. It uses up to half of the plugin's time for that. LuxPerms does large edits and imports in small steps that fit in the rest.
 
-Calcite's own default is 10. That's enough for a small setup, but on a slower processor a large edit can run past it. Calcite then stops the plugin, and the game's own rules apply until you restart. So keep the 50 unless you have a reason not to.
+Leave `tick-budget-ms` for LuxPerms at its default. A higher one lets Calcite spend more of each tick on those questions, which makes the server slower.
 
-`max_settings` keeps groups to a size that fits. The tests cover 1,400 settings in one group, and 1,000 users. If you raise it, raise `tick-budget-ms` along with it. Wildcards usually help more than long lists do.
+`max_settings` keeps groups to a size that fits. Wildcards usually help more than long lists do.
 
 ## Backups
 
