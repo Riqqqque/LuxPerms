@@ -27,7 +27,7 @@ If nothing matches, the server's own default applies. For vanilla commands that'
 Calcite gives each plugin a share of every tick. If LuxPerms' share is nearly used up, Calcite doesn't ask it until the next tick. This is rare, and mostly happens on a busy machine. Until then:
 
 - A command is refused with "Unknown command", even if the player may use it.
-- A permission that another plugin checks by itself falls back to that plugin's default. If the default is everyone, a player you denied can get through that once.
+- A permission that another plugin checks by itself is refused too, so a player you denied can't slip through.
 
 If LuxPerms fails five times within a minute, Calcite turns it off until you restart. Every permission then uses its default, so none of your denials apply. The log says so, see [troubleshooting](troubleshooting.md).
 

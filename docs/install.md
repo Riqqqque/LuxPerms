@@ -12,13 +12,13 @@ You need the Calcite nightly of 2026-12-21 or later, on Minecraft Java 26.4.1. P
 
 4. Start the server and run `/lp info`.
 
-Calcite asks one plugin about permissions, and this is the server owner's word that LuxPerms may be it. Without it the plugin loads, `/lp info` says `Deciding Permissions: OFF`, and the game's own rules apply. Only one permission plugin can do this at a time.
+Calcite asks one plugin about permissions, so don't run another permission plugin beside it. `/lp info` says `Deciding Permissions: ON` when LuxPerms is the one. While it says `OFF`, the game's own rules apply.
 
 ## Native or sandboxed
 
 The file holds native builds for Windows and Linux on x64, and a WebAssembly build that Calcite runs in a sandbox. `trusted-plugins` picks the native one where it can, and native code runs without a sandbox, so only use a file from this project or one you built.
 
-To keep the sandbox, leave `trusted-plugins` alone and put this in `plugins/capabilities.toml` instead:
+To keep the sandbox, skip step 3. If your `calcite.properties` has `require-trusted-plugins=true`, also add `wasm-plugins=luxperms` to it, and put this in `plugins/capabilities.toml`:
 
 ```toml
 [plugins.luxperms]
@@ -35,7 +35,7 @@ Anything LuxPerms has no rule for keeps the server's own default, so vanilla com
 
 ## Settings
 
-The server writes `plugins/luxperms/config.toml` when it first starts. Run `/calcite plugin reload luxperms` after changing it, or `/plugin reload luxperms` on newer Calcite builds.
+The server writes `plugins/luxperms/config.toml` when it first starts. Run `/plugin reload luxperms` after changing it.
 
 | Setting | Default | |
 | --- | --- | --- |

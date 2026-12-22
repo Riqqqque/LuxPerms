@@ -189,7 +189,7 @@ def saved(args):
     with Server(args.server, args.plugin, folder=folder) as s:
         p = Client(s.port, PLAYER).join()
         check(can_use(p) and p.can("gamemode"), "a restart keeps everything")
-        s.console("calcite plugin reload luxperms")
+        s.console("plugin reload luxperms")
         p.settle(3)
         check(can_use(p), "a reload keeps everything", s.text()[-1500:])
         healthy(s)
@@ -252,7 +252,13 @@ def editor(args):
 
 
 def ungranted(args):
-    """The plugin still loads, and says what to add, before the owner grants `providers`."""
+    """Without settings it runs in the sandbox. A server that asks for grants loads it, and it says what to add."""
+    with Server(args.server, args.plugin, ops=[ADMIN], granted=None) as s:
+        a, p = Client(s.port, ADMIN).join(), Client(s.port, PLAYER).join()
+        check("ON" in " ".join(a.run("lp info", "Deciding Permissions")), "it decides permissions without any settings")
+        a.run("lp group default permission set minecraft.command.gamemode", "Set")
+        check(can_use(p), "and its answers count")
+        healthy(s)
     with Server(args.server, args.plugin, ops=[ADMIN], granted=False) as s:
         s.expect("trusted-plugins=luxperms")
         a, p = Client(s.port, ADMIN).join(), Client(s.port, PLAYER).join()

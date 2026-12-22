@@ -32,7 +32,9 @@ motd=LuxPerms tests
 
 class Server:
     def __init__(self, host, plugin, ops=(), granted=True, folder=None, others=()):
-        """`others` has more plugins to install, each an ID, an archive, its grants and its config."""
+        """`others` has more plugins to install, each an ID, an archive, its grants and its config.
+        `granted` is None for a server whose owner set nothing, and False for one that asks for grants
+        and got none."""
         budget = os.environ.get("LUX_BUDGET_MS", "10")
         self.host = Path(host).resolve()
         if folder:
@@ -55,7 +57,8 @@ class Server:
                 (plugins / name / "config.toml").write_text(config, "utf8")
             (self.work / "eula.txt").write_text("eula=true\n", "utf8")
             (self.work / "calcite.properties").write_text("auto-update=off\nchunk-workers=1\nheartbeat=false\n"
-                                                         + ("trusted-plugins=luxperms\n" if granted and not WASM else ""), "utf8")
+                                                         + ("trusted-plugins=luxperms\n" if granted and not WASM else "")
+                                                         + ("require-trusted-plugins=true\nwasm-plugins=luxperms\n" if granted is False else ""), "utf8")
             (self.work / "ops.json").write_text(json.dumps([
                 {"uuid": str(offline_uuid(n)), "name": n, "level": 4, "bypassesPlayerLimit": False} for n in ops]), "utf8")
             with socket.socket() as s:
