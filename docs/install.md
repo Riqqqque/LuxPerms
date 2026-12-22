@@ -35,7 +35,7 @@ Anything LuxPerms has no rule for keeps the server's own default, so vanilla com
 
 ## Settings
 
-The server writes `plugins/luxperms/config.toml` when it first starts. Run `/calcite plugin reload luxperms` after changing it.
+The server writes `plugins/luxperms/config.toml` when it first starts. Run `/calcite plugin reload luxperms` after changing it, or `/plugin reload luxperms` on newer Calcite builds.
 
 | Setting | Default | |
 | --- | --- | --- |
