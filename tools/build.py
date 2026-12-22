@@ -19,9 +19,9 @@ import zipfile
 import zlib
 
 ROOT = Path(__file__).resolve().parents[1]
-# The nightly of 2026-12-21. Update both together, and README.md with them.
-CALCITE = "b612bf97b9a779b5c834c2de28c75682293bf533"
-SDK_TREE = "541ec282c8d89f02bf4703d867819c2c30804a97"
+# The nightly of 2026-12-22. Update both together, and README.md with them.
+CALCITE = "01b12ff30a692f7ff4f8a72fb60a4115f45454a3"
+SDK_TREE = "add6c244ddce3ec2c1adfe5bdf8294390f1c513f"
 MODULES = ("luxperms", "model", "editor", "luckperms", "chat", "store", "commands", "service")
 TESTS = ("model_test", "editor_test", "luckperms_test")
 

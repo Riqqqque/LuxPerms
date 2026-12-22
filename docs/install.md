@@ -1,6 +1,6 @@
 # Installing
 
-You need the Calcite nightly of 2026-12-21 or later, on Minecraft Java 26.4.1. Players join with an ordinary client.
+You need the Calcite nightly of 2026-12-22 or later, on Minecraft Java 26.4.1. Players join with an ordinary client.
 
 1. Stop the server and back up its folder.
 2. Download `luxperms.calcite` from the [latest release](https://github.com/Riqqqque/LuxPerms/releases/latest) and put it in `plugins/`.

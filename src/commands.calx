@@ -19,7 +19,7 @@ pub const OPERATOR: str = "luxperms.operator"
 pub fn words() -> List<String> {
     return ["help", "info", "editor", "applyedits", "user", "group", "track", "creategroup", "deletegroup", "listgroups", "createtrack", "deletetrack", "listtracks", "search", "log", "import", "export"]
 }
-const VERSION: str = "0.1.0"
+const VERSION: str = "0.2.0"
 const PAGE: usize = 12
 const EDITOR_USERS: usize = 100
 

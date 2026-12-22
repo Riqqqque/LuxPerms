@@ -30,9 +30,9 @@ Then open <http://localhost:8000/editor/#demo>. Pushing to `main` publishes it.
 You need:
 
 - Python 3.11 or later, and Node 20 or later
-- [Calx](https://github.com/ellipog/calx/releases/tag/v0.1.0-nightly.202612201104) 0.1.0-nightly.202612201104, with Clang and `wasm-ld` (LLVM) on your path
+- [Calx](https://github.com/ellipog/calx/releases/tag/v0.1.0-nightly.202612220620) 0.1.0-nightly.202612220620, with Clang and `wasm-ld` (LLVM) on your path
 - A checkout of [Calcite](https://github.com/ellipog/calcite), for its plugin SDK
-- The [Calcite nightly of 2026-12-21](https://github.com/ellipog/calcite/releases/tag/nightly-2026-12-21), to pack the plugin and test it
+- The [Calcite nightly of 2026-12-22](https://github.com/ellipog/calcite/releases/tag/nightly-2026-12-22), to pack the plugin and test it
 
 ```
 python tools/build.py --calcite ../calcite --server path/to/calcite

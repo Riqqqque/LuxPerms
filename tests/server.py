@@ -75,8 +75,6 @@ class Server:
         self.process = subprocess.Popen([str(self.host)], cwd=self.work, stdin=subprocess.PIPE, stdout=self.log,
                                         stderr=subprocess.STDOUT, creationflags=flags)
         self.expect("LuxPerms ", 60)
-        # The server refuses the first plugin command it's given if nothing ran before it.
-        self.console("list", "players online")
         return self
 
     def text(self):

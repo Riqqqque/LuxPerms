@@ -11,7 +11,7 @@ import store.{Clock, Config, History, Queue, Recompute, Shown, answer, entry_of,
 import model.{User, prune}
 import std.nbt.{Tag}
 
-@plugin(id: "luxperms", name: "LuxPerms", version: "0.1.0")
+@plugin(id: "luxperms", name: "LuxPerms", version: "0.2.0")
 pub struct LuxPerms {
     config: Config
     clock: Clock

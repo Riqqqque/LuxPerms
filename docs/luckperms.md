@@ -10,7 +10,7 @@ LuxPerms can keep about 13,000 players who have settings of their own. An export
 
 Groups and players already in LuxPerms keep what they have, and the import adds to it. Where both set the same permission, the file wins. Run `/lp export backup.txt` first if you might want to go back.
 
-This needs a version newer than 0.1.0. On 0.1.0, use the editor.
+This needs 0.2.0 or later. On 0.1.0, use the editor.
 
 ## Looking it over first
 
