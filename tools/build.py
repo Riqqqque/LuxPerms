@@ -93,6 +93,7 @@ def build(calx, server, format_only, native_only, native_dir):
             shutil.copyfile(lib, bundle / "native" / lib.name)
         shutil.copyfile(out, bundle / "native" / out.name)
         shutil.copyfile(ROOT / "plugin.toml", bundle / "plugin.toml")
+        shutil.copytree(ROOT / "assets", bundle / "assets")
         run(calx, "build", "--release", "--target", "wasm32", "--safe-only", "luxperms.calx",
             "-o", bundle / "plugin.wasm", cwd=src)
         if not server:
@@ -101,7 +102,7 @@ def build(calx, server, format_only, native_only, native_dir):
         run(server, "--pack-plugin", "luxperms", cwd=work)
         archive = work / "luxperms.calcite"
         with zipfile.ZipFile(archive) as packed:
-            if sorted(packed.namelist()) != sorted(["plugin.toml", "plugin.wasm", *(f"native/{f.name}" for f in (bundle / "native").iterdir())]):
+            if sorted(packed.namelist()) != sorted(["plugin.toml", "plugin.wasm", "assets/description.md", *(f"native/{f.name}" for f in (bundle / "native").iterdir())]):
                 raise SystemExit("Unexpected files in the archive")
         shutil.copyfile(archive, dist / archive.name)
         print(dist / archive.name)

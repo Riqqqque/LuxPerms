@@ -3,3 +3,32 @@ name = "LuxPerms"
 version = "0.1.0"
 api_version = "1.6"
 capabilities = ["events", "commands", "persistence", "files", "virtual", "messaging", "providers"]
+
+[directory]
+summary = "Groups, tracks, prefixes and per-world permissions, with a web editor and an importer for LuckPerms exports"
+category = "admin"
+tags = ["permissions", "groups", "ranks", "prefixes", "luckperms"]
+homepage = "https://riqqqque.github.io/LuxPerms/"
+source = "https://github.com/Riqqqque/LuxPerms"
+issues = "https://github.com/Riqqqque/LuxPerms/issues"
+license = "MIT"
+description_file = "assets/description.md"
+commands = [
+    "/lp help",
+    "/lp info",
+    "/lp editor",
+    "/lp creategroup <name> [weight]",
+    "/lp group <name> permission set <node> [true|false]",
+    "/lp group <name> meta setprefix \"<text>\"",
+    "/lp user <name> parent add <group>",
+    "/lp user <name> promote <track>",
+    "/lp user <name> permission check <node>",
+    "/lp import <file>",
+    "/lp export <file>",
+]
+
+[[directory.compatibility]]
+mc_version = "26.4.1"
+protocol = 779
+calcite_version = "0.1.0"
+players = "no_client_install"
