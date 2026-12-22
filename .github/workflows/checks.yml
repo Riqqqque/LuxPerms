@@ -1,7 +1,7 @@
 name: Checks
 on:
   push:
-    branches: [main, newer-calcite]
+    branches: [main]
   pull_request:
 permissions:
   contents: read
