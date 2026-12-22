@@ -316,8 +316,10 @@ def luckperms(args):
         a.run("lp group default permission set calcentials.speed false", "Set")
         for name in ("cut.json.gz", "other.json", "crowd.json.gz"):
             a.run(f"lp import {name}", "Reading")
-            a.wait(lambda: any("Import stopped" in line for line in a.chat), 60, f"{name} refused")
+            a.wait(lambda: any("Import stopped" in line for line in a.chat) or "(fault " in s.text(), 60, f"{name} refused")
+            healthy(s)
             check(not any("was applied" in line for line in a.chat), f"{name} changes nothing", a.chat)
+            check(name != "crowd.json.gz" or any("more than LuxPerms can keep" in line for line in a.chat), "it says why", a.chat)
         a.run("lp listgroups", "admin")
         check(not any("empty" in line for line in a.run("lp listgroups", "admin")), "no group came from a refused file")
         for name in ("small.json.gz", "plain.json"):

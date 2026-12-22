@@ -1049,8 +1049,9 @@ const TEXT: str = "ImportText"
 const EXPORT: str = "ImportExport"
 const WINDOW: str = "ImportWindow"
 
-/// How much of an export is unpacked and read each tick.
-const STEP: usize = 16384
+/// How much of an export is unpacked and read each tick. The sandboxed build takes far longer over it
+/// than the native one, and has to manage on a slow server too.
+const STEP: usize = 8192
 const BATCH: usize = 40
 
 /// The longest code that's unpacked as the command runs.
