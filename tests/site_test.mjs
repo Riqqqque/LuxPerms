@@ -1,5 +1,7 @@
 // Checks the web editor's code without a browser: node tests/site_test.mjs
 import assert from "node:assert/strict"
+import { readFileSync } from "node:fs"
+import { NODES, fromEssentials } from "../site/editor/calcentials.js"
 import { CHANGES, changes, duration, emptyState, inherits, node, pack, problem, put, read, removeGroup, unpack } from "../site/editor/format.js"
 import { importLuckPerms, isLuckPerms } from "../site/editor/luckperms.js"
 
@@ -92,4 +94,40 @@ assert.deepEqual(old({ nick: true, "sethome.multiple.vip": true }), [{ "essentia
 assert.deepEqual(old({ tpa: false, tpaccept: true })[0], { "calcentials.tpa": "false" })
 assert.deepEqual(old({ tpaccept: true, tpa: false })[0], { "calcentials.tpa": "false" })
 assert.deepEqual(old({ tpa: true, tpauto: false }), [{ "calcentials.tpa": "true", "essentials.tpauto": "false" }, 1, 1])
+
+// The plugin reads the same file without a browser, in src/luckperms.calx. Both have to agree.
+const here = name => readFileSync(new URL(name, import.meta.url), "utf8")
+const both = emptyState()
+const { skipped } = importLuckPerms(JSON.parse(here("luckperms.json")), both, 1000)
+assert.deepEqual(skipped.sort(), ["1 expired settings", "1 parents that don't exist", "1 regex permissions", "1 settings limited by gamemode", "1 settings limited by server"])
+const want = { default: [], admin: [], empty: [] }
+const tracks = {}
+let on
+for (const line of here("luckperms.txt").trimEnd().split("\n")) {
+  const f = line.split("\t")
+  if (f[0] === "group") on = want[f[1]]
+  else if (f[0] === "user") on = want[f[1]] = [f[2]]
+  else if (f[0] === "track") tracks[f[1]] = f[2]
+  else if (f[0] === "update") want[f[1]].push(`${f[2]} ${f[3]}`)
+  else {
+    const n = /^[+-]/.test(line) ? ["permission", line.slice(1), String(line[0] === "+"), "0", "", "0"] : f.slice(1)
+    const at = on.findIndex(o => Array.isArray(o) && o[0] === n[0] && o[1] === n[1] && o[4] === n[4])
+    if (at < 0) on.push(n)
+    else if (f[0] !== "offer") on[at] = n
+  }
+}
+const got = {}
+const fields = n => [n.kind, n.key, String(n.value), String(n.weight), n.world, String(n.expiry)]
+for (const g of both.groups) got[g.name] = [...g.nodes.map(fields), ...(g.weight || g.display ? [`${g.weight} ${g.display}`] : [])]
+// The editor keeps the default group where it's set. The plugin leaves it out, since everyone is in it.
+for (const u of both.users) got[u.uuid] = [u.name, ...u.nodes.map(fields).filter(n => n[0] !== "parent" || n[1] !== "default")]
+const sorted = o => Object.fromEntries(Object.entries(o).sort().map(([k, v]) => [k, v.map(String).sort()]))
+assert.deepEqual(sorted(got), sorted(want))
+assert.deepEqual(Object.fromEntries(both.tracks.map(t => [t.name, t.groups.join(",")])), tracks)
+const source = here("../src/luckperms.calx")
+assert.equal(source.match(/CALCENTIALS: str = "([^"]*)"/)[1], NODES.join(" "))
+for (const line of source.match(/COVERS: str = "([^"]*)"/)[1].split("|")) {
+  const [name, olds] = line.split(": ")
+  olds.split(" ").forEach((o, i) => assert.deepEqual(fromEssentials("essentials." + o), { name: "calcentials." + name, main: i === 0 || o === name }))
+}
 console.log("site ok")

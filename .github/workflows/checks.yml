@@ -73,7 +73,7 @@ jobs:
           path: build/native
       - run: python tools/build.py --calcite build/calcite --server "$SERVER" --native-dir build/native
       - run: python tests/live.py --server "$SERVER" --accept-eula --calcentials build/tools/calcentials.calcite
-      - run: python tests/live.py --server "$SERVER" --accept-eula permissions editor load
+      - run: python tests/live.py --server "$SERVER" --accept-eula permissions editor load luckperms
         env:
           LUX_WASM: 1
       - uses: actions/upload-artifact@v4

@@ -15,7 +15,7 @@ Each command has its own permission. `luxperms.*` gives them all, `luxperms.user
 | `/lp search <node>` | `luxperms.search` | Who has a permission set |
 | `/lp log [page]` | `luxperms.log` | The last 200 changes |
 | `/lp export <file>` | `luxperms.export` | Write everything to `plugins/luxperms/files/` |
-| `/lp import <file>` | `luxperms.import` | Read a file from there |
+| `/lp import <file>` | `luxperms.import` | Read a file from there, or an [export from LuckPerms](luckperms.md) |
 
 ## Users
 

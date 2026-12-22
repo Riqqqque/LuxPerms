@@ -7,6 +7,7 @@ import calcite.kit
 import calcite.kit.{CommandInput, FileOp, IoResult, Source, TaskOn, arg_text, cancel_task, from_bytes, to_bytes}
 import chat.{Line}
 import editor.{CHANGES, Cursor, Editing, MAX_TEXT, NOT_CHANGES, UserEdit, apply, export_lines, finished, lines_at, pack, remove_group, SESSION, unpack, decoded, inflated, valid_uuid, add_line, spelled_out, keys_of}
+import luckperms.{CALCENTIALS, Reader, is_export, read_more, trim, unpack_more}
 import model.{DEFAULT_GROUP, Group, META, Node, PARENT, PERMISSION, PREFIX, SUFFIX, State, Step, User, decide, drop_node, fields_of, inherits, is_short, needs_default, node_line, primary_group, put_node, read_duration, read_node, resolve, show_duration, step, valid_name, valid_text, with_default, world_key}
 import std.nbt.{Tag}
 import store.{Config, HEADER, History, entry_name, entry_of, decide_in, index_head, index_lines, index_record, line_from, members_in, rules_of, load_state, load_user, note, now, read_uuid, refresh_all, save_state, save_users, stored_state, stored_user, text_record, uuid_text, write_state}
@@ -1030,6 +1031,9 @@ pub struct Import {
     pub ready: bool = false
     /// The text is still compressed.
     pub packed: bool = false
+    /// It's a LuckPerms export, and how far that has been read. `ready` means there's text to apply.
+    pub export: bool = false
+    pub reader: String = ""
     pub at: i32 = 0
     pub cursor: String = ""
     pub changed: i32 = 0
@@ -1042,13 +1046,18 @@ pub struct Import {
 }
 
 const TEXT: str = "ImportText"
+const EXPORT: str = "ImportExport"
+const WINDOW: str = "ImportWindow"
+
+/// How much of an export is unpacked and read each tick.
+const STEP: usize = 16384
 const BATCH: usize = 40
 
 /// The longest code that's unpacked as the command runs.
 const SHORT: usize = 3000
 
-fn write_text(ctx: GlobalCtx, text: List<u8>) ! AbiError {
-    try ctx.data_write(DATA_OWNER_GLOBAL, 0, LIFETIME_SESSION, TEXT, text_record(text))
+fn write_text(ctx: GlobalCtx, text: List<u8>, name: String = TEXT) ! AbiError {
+    try ctx.data_write(DATA_OWNER_GLOBAL, 0, LIFETIME_SESSION, name, text_record(text))
 }
 
 /// Starts applying `text`, an editor's code or plain changes.
@@ -1057,7 +1066,7 @@ fn begin(ctx: GlobalCtx, text: List<u8>, job: Import) ! Stop {
     if text.len() > MAX_TEXT { fail Stop.Say("That's too big to import at once. Split it into smaller files.") }
     var started = job.copy()
     started.running = true
-    try write_text(ctx, text)
+    try write_text(ctx, text, if job.export { EXPORT } else { TEXT })
     started.task = i64.wrap((try ImportStep.after(ctx, TaskOn.Global, 1, 1, [])).raw)
     try started.put(ctx)
 }
@@ -1112,21 +1121,34 @@ pub fn import_step(ctx: GlobalCtx, _captures: List<u8>) ! AbiError {
         try job.put(ctx)
         return
     }
-    let text = "Applied the changes from {job.source}: {job.changed} to groups and {job.users} to users"
+    let r = Reader.of(job.reader)
+    let text = if job.export { "Imported {job.source} from LuckPerms: {r.groups} groups, {r.tracks} tracks and {r.users} users" }
+    else { "Applied the changes from {job.source}: {job.changed} to groups and {job.users} to users" }
     try finish(ctx)
     try note(ctx, job.who, text)
     try tell_who(ctx, job.player, text, true)
+    if r.renamed > 0 { try tell_who(ctx, job.player, "Renamed {r.renamed} EssentialsX permissions for Calcentials", true) }
+    if r.unmatched > 0 { try tell_who(ctx, job.player, "Kept {r.unmatched} EssentialsX permissions that Calcentials has no match for", true) }
+    let left_out = r.left_out()
+    if not left_out.is_empty() { try tell_who(ctx, job.player, "Left out settings: {left_out}", true) }
 }
 
 fn finish(ctx: GlobalCtx) ! AbiError {
     try cancel_task(ctx, Task { raw: u64.wrap((try Import.of(ctx)).task) })
     try refresh_all(ctx)
     try Import.clear(ctx)
-    try ctx.data_remove(DATA_OWNER_GLOBAL, 0, LIFETIME_SESSION, TEXT)
+    // An import has only some of these, and removing one that isn't there is an error.
+    for name in [TEXT, EXPORT, WINDOW] {
+        if not (try ctx.data_read(DATA_OWNER_GLOBAL, 0, LIFETIME_SESSION, name)).is_empty() { try ctx.data_remove(DATA_OWNER_GLOBAL, 0, LIFETIME_SESSION, name) }
+    }
 }
 
 /// Unpacks the text, or applies its next lines. `running` turns off after the last.
 fn import_next(ctx: GlobalCtx, job: mut Import) ! Stop {
+    if job.export and not job.ready {
+        try export_next(ctx, mut job)
+        return
+    }
     let record = try ctx.data_read(DATA_OWNER_GLOBAL, 0, LIFETIME_SESSION, TEXT)
     if record.len() <= HEADER { fail Stop.Say("The text is gone. Start it again.") }
     let end = record.len() - 1
@@ -1152,10 +1174,51 @@ fn import_next(ctx: GlobalCtx, job: mut Import) ! Stop {
         try write_text(ctx, text)
         return
     }
-    let (lines, next) = try lines_at(record, HEADER + usize.wrap(job.at), end, BATCH)
+    // Users are cheap to change, and there can be thousands.
+    let most = if job.export and job.cursor.starts_with("user\t") { BATCH * 3 / 2 } else { BATCH }
+    let (lines, next) = try lines_at(record, HEADER + usize.wrap(job.at), end, most)
     try import_batch(ctx, mut job, lines)
     job.at = i32.wrap(next - HEADER)
     job.running = next < end
+    if job.export and not job.running {
+        job.ready = false
+        job.running = true
+    }
+}
+
+/// Reads the next part of an export, and leaves the changes it becomes as the text to apply.
+fn export_next(ctx: GlobalCtx, job: mut Import) ! Stop {
+    let file = try ctx.data_read(DATA_OWNER_GLOBAL, 0, LIFETIME_SESSION, EXPORT)
+    if file.len() <= HEADER { fail Stop.Say("The file is gone. Start it again.") }
+    var r = Reader.of(job.reader)
+    if r.done() and r.writing {
+        job.running = false
+        return
+    }
+    var lines = List<String>()
+    var window = List<u8>()
+    if r.done() {
+        let most = (try Config.get(ctx)).max_settings
+        if r.group_settings > i64(most) { fail Stop.Say("Its groups hold {r.group_settings} settings, and the limit is {most}. See max_settings in the config.") }
+        // The list of users is one record, and Calcite takes at most 1 MiB. Stopping halfway would be worse.
+        if r.listed + i64.wrap((try index_record(ctx)).len()) > 1040000 { fail Stop.Say("It has {r.users} users, more than LuxPerms can keep. Remove old ones in LuckPerms and export again.") }
+        r = r.again(try load_state(ctx))
+        for name in r.known.split(",") {
+            if not name.is_empty() { lines.push("create\t{name}") }
+        }
+    } else {
+        let held = try ctx.data_read(DATA_OWNER_GLOBAL, 0, LIFETIME_SESSION, WINDOW)
+        if held.len() > HEADER { window = trim(mut r, held[HEADER..held.len() - 1].copy()) }
+        try unpack_more(mut r, file, HEADER, file.len() - 1, mut window, STEP)
+        try read_more(mut r, window, try now(ctx), mut lines)
+        if r.ended and not r.done() { fail Stop.Say("That file is damaged or cut short. Export it again.") }
+    }
+    try write_text(ctx, window, WINDOW)
+    job.reader = r.text()
+    if lines.is_empty() { return }
+    try write_text(ctx, lines.join("\n").to_bytes())
+    job.at = 0
+    job.ready = true
 }
 
 fn import_batch(ctx: GlobalCtx, job: mut Import, lines: List<String>) ! Stop {
@@ -1236,7 +1299,7 @@ pub fn file_read(ctx: GlobalCtx, r: IoResult) ! AbiError {
         try tell_who(ctx, job.player, "Can't read plugins/luxperms/files/{job.name}: {r.error}", false)
         return
     }
-    if let err(stop) = begin(ctx, r.data, Import { who: job.who.copy(), player: job.player, source: job.name.copy() }) {
+    if let err(stop) = begin(ctx, r.data, Import { who: job.who.copy(), player: job.player, source: job.name.copy(), export: is_export(r.data) }) {
         let why = match stop { Stop.Say(t) => t, Stop.Host(e) => "The server refused it ({e.name()})." }
         try tell_who(ctx, job.player, why, false)
     }
@@ -1354,9 +1417,6 @@ fn options(ctx: GlobalCtx, source: Source, w: List<String>, operator: bool) -> L
     }
     return if n == 5 and action.ends_with("fix") { ["10", "50", "100"] } else { List<String>() }
 }
-
-/// Every permission of Calcentials, as site/editor/calcentials.js has them.
-const CALCENTIALS: str = "home home.others sethome sethome.others delhome.others sethome.unlimited warp warp.others warpinfo setwarp spawn spawn.others setspawn back back.others tpself tpa tpaall tptoggle.others tpr settpr tpoffline teleport.bypass reply mail mail.sendall mail.clearall ignore msgtoggle msgtoggle.others socialspy socialspy.others helpop helpop.receive heal heal.others feed feed.others broadcast broadcastworld afk afk.others afk.kickexempt god god.others fly fly.others speed speed.others speed.bypass repair motd rules kit kit.others kitreset kitreset.others createkit delkit top bottom ping seen whois playtime near getpos getpos.others compass depth suicide lightning mute tempban kickall jail setjail jail.exempt jump balance balance.others pay paytoggle.others baltop eco worth sell setworth import"
 
 fn common_nodes(typed: String) -> List<String> {
     if typed.starts_with("calcentials.") {

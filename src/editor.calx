@@ -141,7 +141,7 @@ impl Editing {
         return Editing { name: name.copy(), nodes: nodes, slots: slots }
     }
 
-    /// Runs one `clear`, `add` or `remove` line. True if it changed something.
+    /// Runs one `clear`, `add`, `offer` or `remove` line. True if it changed something.
     pub fn run(mut self, f: List<String>) -> bool ! String {
         if f[0] == "clear" {
             let any = not self.nodes.is_empty()
@@ -153,6 +153,7 @@ impl Editing {
         let node = try read_node(f[1..])
         let slot = slot_of(node)
         if let at = self.slots.get(slot) {
+            if f[0] == "offer" { return false }
             if f[0] == "remove" {
                 self.nodes[at].kind = ""
                 self.removed = true
@@ -200,7 +201,7 @@ pub fn keys_of(lines: List<String>) -> Set<String> {
     for line in lines {
         if is_short(line) {
             keys.insert(line[1..])
-        } else if line.starts_with("add\t") or line.starts_with("remove\t") {
+        } else if line.starts_with("add\t") or line.starts_with("offer\t") or line.starts_with("remove\t") {
             let f = fields_of(line)
             if f.len() > 2 { keys.insert(f[2].copy()) }
         }
@@ -219,7 +220,7 @@ pub fn apply(s: mut State, lines: List<String>, at: mut Cursor, users: mut List<
         var f = fields_of(line)
         if is_short(line) { f = spelled_out(line) }
         let op = f[0].copy()
-        if op != "clear" and op != "add" and op != "remove" {
+        if op != "clear" and op != "add" and op != "offer" and op != "remove" {
             close(open, mut s)
             open = Editing()
         }
@@ -260,7 +261,7 @@ pub fn apply(s: mut State, lines: List<String>, at: mut Cursor, users: mut List<
         } else if op == "user" and f.len() == 3 {
             if not valid_uuid(f[1]) or not valid_text(f[2]) { fail "Invalid user: {f[1]}" }
             at = Cursor { kind: "user", name: f[1].copy(), label: f[2].copy() }
-        } else if op == "clear" or op == "add" or op == "remove" {
+        } else if op == "clear" or op == "add" or op == "offer" or op == "remove" {
             if op == "clear" and f.len() != 1 { fail "Invalid line: {op}" }
             if at.kind == "group" {
                 if open.name != at.name {
@@ -273,7 +274,7 @@ pub fn apply(s: mut State, lines: List<String>, at: mut Cursor, users: mut List<
                 }
                 let did = try open.run(f)
                 if did { changed += 1 }
-                if did and op == "add" and f[1] == PARENT and inherits(s, f[2], at.name) {
+                if did and op != "clear" and op != "remove" and f[1] == PARENT and inherits(s, f[2], at.name) {
                     fail "{at.name} can't inherit {f[2]}, which already inherits it."
                 }
             } else if at.kind == "user" {

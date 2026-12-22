@@ -5,10 +5,13 @@ another.
 """
 import argparse
 import base64
+import gzip
+import json
 from pathlib import Path
 import random
 import subprocess
 import time
+import uuid
 import zlib
 
 from client import Client, offline_uuid
@@ -69,7 +72,7 @@ def permissions(args):
         a.run(f"lp user {PLAYER} permission unset {node} world=overworld", "Removed")
         a.run(f"lp user {PLAYER} permission set {node} false world=the_nether", "the_nether")
         check(can_use(p), "and nowhere else")
-        a.run(f"execute in minecraft:the_nether run tp {PLAYER} 0 100 0")
+        a.run(f"execute in minecraft:the_nether run tp {PLAYER} 0 100 0", "commands.teleport.success")
         check(not can_use(p), "until the player goes there")
         a.run(f"execute in minecraft:overworld run tp {PLAYER} 0 -60 0")
         a.run(f"lp user {PLAYER} clear", "Cleared")
@@ -285,6 +288,69 @@ def load(args):
         healthy(s)
 
 
+def luckperms(args):
+    """Exports from LuckPerms: a small one, a damaged one and one from a big server."""
+    export = (Path(__file__).parent / "luckperms.json").read_bytes()
+    ids = {name: str(offline_uuid(name)) for name in (PLAYER, "User1")}
+    export = export.replace(b"33333333-2222-3333-4444-555555555555", ids[PLAYER].encode()).replace(b"world_the_end", b"world")
+    # Few names and values repeat on a real server, so these don't either.
+    rng = random.Random(7)
+    node = lambda key, **more: {"type": "permission", "key": key, "value": True, **more}
+    groups = {f"rank{g}": {"nodes": [node(f"plugin{rng.randrange(400)}.feature{rng.randrange(10**6)}.{g}.{i}") for i in range(100)]} for g in range(12)}
+    groups["rank0"]["nodes"].append(node("minecraft.command.gamemode"))
+    users = {str(uuid.UUID(int=rng.getrandbits(128))): {"username": f"Old{i}", "nodes": [node(f"group.rank{i % 12}"), node(f"own.thing{rng.randrange(10**6)}")]} for i in range(args.users * 2)}
+    users[ids["User1"]] = {"username": "User1", "nodes": [node("group.rank0")]}
+    big = json.dumps({"groups": groups, "tracks": {"ladder": {"groups": sorted(groups)}}, "users": users}, separators=(",", ":")).encode()
+    # Few users, but in so many groups that the list of them wouldn't fit in one record.
+    many = [node(f"group.a-group-with-quite-a-long-name-{n:03}") for n in range(50)]
+    crowd = json.dumps({"users": {str(uuid.UUID(int=n + 1)): {"username": f"Crowd{n}", "nodes": many} for n in range(620)}}, separators=(",", ":")).encode()
+    with Server(args.server, args.plugin, ops=[ADMIN]) as s:
+        folder = s.work / "plugins/luxperms/files"
+        folder.mkdir(parents=True, exist_ok=True)
+        packed = gzip.compress(export)
+        for name, data in (("small.json.gz", packed), ("plain.json", export), ("cut.json.gz", packed[:-40]), ("other.json", b'{"a":1}'), ("crowd.json.gz", gzip.compress(crowd)), ("big.json.gz", gzip.compress(big))):
+            (folder / name).write_bytes(data)
+        a, p = Client(s.port, ADMIN).join(), Client(s.port, PLAYER).join()
+        a.run("lp creategroup admin 7", "Created")
+        a.run("lp group admin permission set kept.one", "Set")
+        a.run("lp group default permission set calcentials.speed false", "Set")
+        for name in ("cut.json.gz", "other.json", "crowd.json.gz"):
+            a.run(f"lp import {name}", "Reading")
+            a.wait(lambda: any("Import stopped" in line for line in a.chat), 60, f"{name} refused")
+            check(not any("was applied" in line for line in a.chat), f"{name} changes nothing", a.chat)
+        a.run("lp listgroups", "admin")
+        check(not any("empty" in line for line in a.run("lp listgroups", "admin")), "no group came from a refused file")
+        for name in ("small.json.gz", "plain.json"):
+            a.run(f"lp import {name}", "Reading")
+            a.wait(lambda: any("Left out settings" in line for line in a.chat), 10, f"{name} imported")
+            said = " ".join(a.chat)
+            check(f"Imported {name} from LuckPerms: 3 groups, 1 tracks and 2 users" in said, "it says what came in", said)
+            check("Renamed 7 EssentialsX" in said and "Kept 2 EssentialsX" in said, "and what was renamed", said)
+            check("1 expired, 2 limited to" in said and "1 regex, 1 naming a group" in said, "and what was left out", said)
+        check(can_use(p), "an imported permission works, in the world it's for")
+        a.run("lp export after.txt", "Exported")
+        after = (folder / "after.txt").read_text("utf8")
+        wanted = {line for line in (Path(__file__).parent / "luckperms.txt").read_text("utf8").splitlines() if line[0] in "+-" or line.startswith(("add", "update", "track"))}
+        missing = {line for line in wanted if line.replace("the_end", "overworld") not in after}
+        check(not missing, "everything the sample should become is there", missing)
+        check("+kept.one" in after and "-calcentials.speed\n" in after and "+calcentials.speed" not in after, "what was set before is kept")
+        start = time.monotonic()
+        mark = len(s.text())
+        s.console("lp import big.json.gz")
+        # The player stays connected, since a server without players goes to sleep after a minute.
+        p.wait(lambda: "users" in s.text()[mark:] or "Import stopped" in s.text()[mark:] or "fault" in s.text()[mark:], 180, "the big import")
+        check(f"12 groups, 1 tracks and {len(users)} users" in s.text(), "the big export came in", s.text()[mark:][-600:])
+        print(f"  {len(users)} users from {len(big) // 1000} KB of LuckPerms data imported in {time.monotonic() - start:.1f} s")
+        late = Client(s.port, "User1").join()
+        check(can_use(late), "a player from the big export has their group's permissions")
+        # The first one timed out while nothing answered the server for it.
+        a = Client(s.port, ADMIN).join()
+        for command, reply in (("lp group rank0 permission set late.one", "Set"), ("lp user Old5 info", "Old5"), ("lp editor", "too much for a link"), ("lp group rank1 listmembers", "Members Of rank1")):
+            a.run(command, reply)
+        check(True, "every command still answers")
+        healthy(s)
+
+
 def calcentials(args):
     """Calcentials' commands, kits, warps and AFK prefix. Needs --calcentials."""
     if not args.calcentials:
@@ -344,7 +410,7 @@ def calcentials(args):
         healthy(s)
 
 
-SUITES = {f.__name__: f for f in (permissions, staff, saved, editor, ungranted, load, calcentials)}
+SUITES = {f.__name__: f for f in (permissions, staff, saved, editor, ungranted, load, luckperms, calcentials)}
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)

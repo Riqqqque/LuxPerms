@@ -15,6 +15,7 @@ WASM = os.environ.get("LUX_WASM") == "1"
 PROPERTIES = """server-ip=127.0.0.1
 server-port={port}
 online-mode=false
+allow-flight=true
 enforce-secure-profile=false
 level-type=minecraft\\:flat
 generate-structures=false

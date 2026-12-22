@@ -1,0 +1,674 @@
+// Reads the file `/lp export` writes on a server with LuckPerms, and turns it into the changes
+// editor.calx applies. A file can be far bigger than a plugin can read in a tick, so both the
+// unpacking and the reading stop anywhere and go on in the next one.
+//
+// The file is read twice. The first time finds the groups and checks all of it, so that a damaged
+// file changes nothing. site/editor/luckperms.js does the same in a browser. Keep the two alike.
+module luckperms
+
+import editor.{add_line, valid_uuid}
+import model.{META, Node, PARENT, PERMISSION, PREFIX, SUFFIX, State, node_line, read_node, valid_name, valid_text}
+import std.json.{Json, parse}
+import std.zlib.{crc32_range}
+
+/// How far back compressed data can refer to what it unpacked before.
+const HISTORY: usize = 32768
+
+/// The most text one setting can take, or anything else that's skipped whole.
+const MAX_PIECE: usize = 262144
+
+/// The most an export may unpack to.
+const MAX_EXPORT: i64 = 200000000
+
+const DAMAGED: str = "That file is damaged or cut short. Export it again."
+const NOT_AN_EXPORT: str = "That file isn't an export from LuckPerms."
+
+/// Whether `data` can be an export: gzip, or JSON.
+pub fn is_export(data: List<u8>) -> bool {
+    if data.len() > 2 and data[0] == 31 and data[1] == 139 { return true }
+    for b in data {
+        if b > 32 { return b == b'{' }
+    }
+    return false
+}
+
+/// Where reading an export has got to, between ticks.
+pub struct Reader {
+    // Unpacking: the next bit of the file, and the kind of block it's in. A block of kind 3 starts
+    // with its tables, at bit `tables`, which are read again each time.
+    pub bit: i64 = 0
+    pub block: i64 = 0
+    pub tables: i64 = 0
+    /// Bytes left in a stored block.
+    pub left: i64 = 0
+    pub last: bool = false
+    pub ended: bool = false
+    pub total: i64 = 0
+    pub crc: i64 = 0
+    // Reading: where the next piece is in the window, and how deep it is in the file.
+    pub at: i64 = 0
+    pub depth: i64 = 0
+    pub section: String = ""
+    pub holder: String = ""
+    pub label: String = ""
+    pub weight: String = ""
+    pub display: String = ""
+    /// Whether the group or user has a line yet.
+    pub open: bool = false
+    pub found: bool = false
+    /// The groups that will exist, each between commas.
+    pub known: String = ","
+    /// The weight and display name each group had before, for those the file doesn't give one.
+    pub before: String = ""
+    /// Whether this is the second time, which makes the changes.
+    pub writing: bool = false
+    // What was read, and what LuxPerms has no match for.
+    pub groups: i64 = 0
+    pub users: i64 = 0
+    pub tracks: i64 = 0
+    pub group_settings: i64 = 0
+    /// What the users take in the list of them that store.calx keeps, about.
+    pub listed: i64 = 0
+    pub renamed: i64 = 0
+    pub unmatched: i64 = 0
+    pub expired: i64 = 0
+    pub limited: i64 = 0
+    pub regex: i64 = 0
+    pub orphans: i64 = 0
+    pub refused: i64 = 0
+}
+
+impl Reader {
+    pub fn text(self) -> String {
+        let numbers: List<i64> = [self.bit, self.block, self.tables, self.left, flag(self.last), flag(self.ended), self.total, self.crc, self.at,
+            self.depth, flag(self.open), flag(self.found), flag(self.writing), self.groups, self.users, self.tracks, self.group_settings,
+            self.renamed, self.unmatched, self.expired, self.limited, self.regex, self.orphans, self.refused, self.listed]
+        var out = List<String>()
+        for n in numbers { out.push("{n}") }
+        for s in [self.section.copy(), self.holder.copy(), self.label.copy(), self.weight.copy(), self.display.copy(), self.known.copy(), self.before.copy()] { out.push(s.copy()) }
+        return out.join("\t")
+    }
+
+    /// The reader `text` came from, or a new one.
+    pub fn of(text: String) -> Reader {
+        var f = List<String>()
+        for part in text.split("\t") { f.push(part.copy()) }
+        if f.len() != 32 { return Reader() }
+        var n = List<i64>()
+        for i in 0..25usize { n.push(i64.parse(f[i]) ?? 0) }
+        return Reader {
+            bit: n[0], block: n[1], tables: n[2], left: n[3], last: n[4] != 0, ended: n[5] != 0, total: n[6], crc: n[7], at: n[8],
+            depth: n[9], open: n[10] != 0, found: n[11] != 0, writing: n[12] != 0, groups: n[13], users: n[14], tracks: n[15], group_settings: n[16],
+            renamed: n[17], unmatched: n[18], expired: n[19], limited: n[20], regex: n[21], orphans: n[22], refused: n[23], listed: n[24],
+            section: f[25].copy(), holder: f[26].copy(), label: f[27].copy(), weight: f[28].copy(), display: f[29].copy(), known: f[30].copy(), before: f[31].copy(),
+        }
+    }
+
+    /// Everything in the file has been read, and nothing was missing.
+    pub fn done(self) -> bool {
+        return self.ended and self.depth == DONE
+    }
+
+    /// The same file from the start, to make changes this time. `s` has the groups as they are now.
+    pub fn again(self, s: State) -> Reader {
+        var r = Reader { writing: true, known: self.known.copy() }
+        for (name, g) in s.groups {
+            if not is_known(r, name) { r.known = "{r.known}{name}," }
+            if g.weight != 0 or not g.display.is_empty() { r.before = "{r.before}{name}\r{g.weight}\r{g.display}\n" }
+        }
+        return r
+    }
+
+    /// What was left out, or nothing.
+    pub fn left_out(self) -> String {
+        var out = List<String>()
+        for (n, what) in [(self.expired, "expired"), (self.limited, "limited to a server, game mode or the like"), (self.regex, "regex"),
+            (self.orphans, "naming a group that doesn't exist"), (self.refused, "with text LuxPerms can't store")] {
+            if n > 0 { out.push("{n} {what}") }
+        }
+        return out.join(", ")
+    }
+}
+
+fn flag(b: bool) -> i64 {
+    return if b { 1 } else { 0 }
+}
+
+// --- unpacking -----------------------------------------------------------------------------------
+
+/// Drops what has been read and can't be referred to any more.
+pub fn trim(r: mut Reader, window: own List<u8>) -> List<u8> {
+    let at = usize.wrap(r.at)
+    let old = if window.len() > HISTORY { window.len() - HISTORY } else { 0 }
+    let from = at.min(old)
+    if from == 0 { return window }
+    r.at -= i64.wrap(from)
+    return window[from..].copy()
+}
+
+struct Bits {
+    at: usize
+    end: usize
+}
+
+/// The next `n` bits of `file`, lowest first.
+fn take(file: List<u8>, b: mut Bits, n: usize) -> usize ! String {
+    if b.at + n > b.end { fail DAMAGED }
+    var out: usize = 0
+    for i in 0..n {
+        out |= ((usize(file[b.at >> 3]) >> (b.at & 7)) & 1) << i
+        b.at += 1
+    }
+    return out
+}
+
+/// A Huffman code: how many codes there are of each length, and the symbols in order.
+struct Codes {
+    count: List<usize>
+    symbols: List<usize>
+}
+
+fn codes_of(lengths: List<usize>) -> Codes ! String {
+    var count = List<usize>()
+    for _ in 0..16usize { count.push(0) }
+    for l in lengths { count[l] += 1 }
+    count[0] = 0
+    var starts: List<usize> = [0]
+    var room: i64 = 1
+    for l in 1..16usize {
+        starts.push(starts[l - 1] + count[l - 1])
+        room = room * 2 - i64.wrap(count[l])
+        if room < 0 { fail DAMAGED }
+    }
+    var symbols = List<usize>()
+    for _ in 0..lengths.len() { symbols.push(0) }
+    for i in 0..lengths.len() {
+        let l = lengths[i]
+        if l > 0 {
+            symbols[starts[l]] = i
+            starts[l] += 1
+        }
+    }
+    return Codes { count: count, symbols: symbols }
+}
+
+fn symbol(file: List<u8>, b: mut Bits, c: Codes) -> usize ! String {
+    var code: usize = 0
+    var first: usize = 0
+    var index: usize = 0
+    var at = b.at
+    for l in 1..16usize {
+        if at >= b.end { fail DAMAGED }
+        code |= (usize(file[at >> 3]) >> (at & 7)) & 1
+        at += 1
+        let n = c.count[l]
+        if code < first + n {
+            b.at = at
+            return c.symbols[index + code - first]
+        }
+        index += n
+        first = (first + n) << 1
+        code <<= 1
+    }
+    fail DAMAGED
+}
+
+/// The literal and distance codes of a block, whose tables start at `b` unless they're the fixed ones.
+fn tables_of(file: List<u8>, b: mut Bits, fixed: bool) -> (Codes, Codes) ! String {
+    var lengths = List<usize>()
+    if fixed {
+        for i in 0..288usize { lengths.push(if i < 144 { 8 } else if i < 256 { 9 } else if i < 280 { 7 } else { 8 }) }
+        var far = List<usize>()
+        for _ in 0..30usize { far.push(5) }
+        return (try codes_of(lengths), try codes_of(far))
+    }
+    let literals = (try take(file, mut b, 5)) + 257
+    let distances = (try take(file, mut b, 5)) + 1
+    let n = (try take(file, mut b, 4)) + 4
+    let order: List<usize> = [16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15]
+    var short = List<usize>()
+    for _ in 0..19usize { short.push(0) }
+    for i in 0..n { short[order[i]] = try take(file, mut b, 3) }
+    let meta = try codes_of(short)
+    while lengths.len() < literals + distances {
+        let s = try symbol(file, mut b, meta)
+        if s < 16 {
+            lengths.push(s)
+            continue
+        }
+        if s == 16 and lengths.is_empty() { fail DAMAGED }
+        let value = if s == 16 { lengths[lengths.len() - 1] } else { 0 }
+        let times = if s == 16 { (try take(file, mut b, 2)) + 3 } else if s == 17 { (try take(file, mut b, 3)) + 3 } else { (try take(file, mut b, 7)) + 11 }
+        for _ in 0..times { lengths.push(value) }
+    }
+    if lengths.len() > literals + distances or literals > 286 or distances > 30 { fail DAMAGED }
+    return (try codes_of(lengths[..literals].copy()), try codes_of(lengths[literals..].copy()))
+}
+
+/// Unpacks about `most` more bytes of the file, which is `file` from `from` to `end`, onto `window`.
+pub fn unpack_more(r: mut Reader, file: List<u8>, from: usize, end: usize, window: mut List<u8>, most: usize) ! String {
+    if r.ended { return }
+    let start = window.len()
+    if not (end - from > 2 and file[from] == 31 and file[from + 1] == 139) {
+        // Not compressed. `bit` counts bytes here.
+        let at = from + usize.wrap(r.bit)
+        let to = (at + most).min(end)
+        window.extend(file[at..to].copy())
+        r.bit = i64.wrap(to - from)
+        r.ended = to == end
+        return
+    }
+    if end - from < 18 { fail DAMAGED }
+    if r.bit == 0 { r.bit = i64.wrap((try after_header(file, from, end)) * 8) }
+    var b = Bits { at: from * 8 + usize.wrap(r.bit), end: (end - 8) * 8 }
+    let goal = start + most
+    while window.len() < goal and not (r.last and r.block == 0) {
+        if r.block == 0 {
+            r.last = (try take(file, mut b, 1)) == 1
+            let kind = try take(file, mut b, 2)
+            if kind == 0 {
+                b.at = (b.at + 7) / 8 * 8
+                let n = try take(file, mut b, 16)
+                if (try take(file, mut b, 16)) != 65535 - n { fail DAMAGED }
+                r.left = i64.wrap(n)
+                r.block = 1
+            } else if kind == 1 {
+                r.block = 2
+            } else if kind == 2 {
+                r.block = 3
+                r.tables = i64.wrap(b.at - from * 8)
+                _ = try tables_of(file, mut b, false)
+            } else {
+                fail DAMAGED
+            }
+        } else if r.block == 1 {
+            let at = b.at / 8
+            let n = usize.wrap(r.left).min(goal - window.len())
+            if at + n > end - 8 { fail DAMAGED }
+            window.extend(file[at..at + n].copy())
+            b.at += n * 8
+            r.left -= i64.wrap(n)
+            if r.left == 0 { r.block = 0 }
+        } else {
+            var head = Bits { at: from * 8 + usize.wrap(r.tables), end: b.end }
+            let (near, far) = try tables_of(file, mut head, r.block == 2)
+            if try block_more(file, mut b, near, far, mut window, goal) { r.block = 0 }
+        }
+    }
+    r.bit = i64.wrap(b.at - from * 8)
+    r.total += i64.wrap(window.len() - start)
+    r.crc = i64(crc32_range(window, start, window.len(), u32.wrap(r.crc)))
+    if r.total > MAX_EXPORT { fail "That export is too big." }
+    if r.last and r.block == 0 {
+        if r.crc != number_at(file, end - 8) or r.total != number_at(file, end - 4) { fail DAMAGED }
+        r.ended = true
+    }
+}
+
+/// Unpacks from one compressed block until `goal`. True at its end.
+fn block_more(file: List<u8>, b: mut Bits, near: Codes, far: Codes, window: mut List<u8>, goal: usize) -> bool ! String {
+    let lengths: List<usize> = [3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 15, 17, 19, 23, 27, 31, 35, 43, 51, 59, 67, 83, 99, 115, 131, 163, 195, 227, 258]
+    let distances: List<usize> = [1, 2, 3, 4, 5, 7, 9, 13, 17, 25, 33, 49, 65, 97, 129, 193, 257, 385, 513, 769, 1025, 1537, 2049, 3073, 4097, 6145,
+        8193, 12289, 16385, 24577]
+    while window.len() < goal {
+        let s = try symbol(file, mut b, near)
+        if s < 256 {
+            window.push(u8.wrap(s))
+            continue
+        }
+        if s == 256 { return true }
+        if s > 285 { fail DAMAGED }
+        let extra: usize = if s < 265 or s == 285 { 0 } else { (s - 261) / 4 }
+        let length = lengths[s - 257] + (try take(file, mut b, extra))
+        let d = try symbol(file, mut b, far)
+        if d > 29 { fail DAMAGED }
+        let back = distances[d] + (try take(file, mut b, if d < 4 { 0 } else { d / 2 - 1 }))
+        if back > window.len() { fail DAMAGED }
+        for _ in 0..length { window.push(window[window.len() - back]) }
+    }
+    return false
+}
+
+/// How many bytes gzip's header takes.
+fn after_header(file: List<u8>, from: usize, end: usize) -> usize ! String {
+    let flags = file[from + 3]
+    if file[from + 2] != 8 or flags & 224 != 0 { fail DAMAGED }
+    var at = from + 10
+    if flags & 4 != 0 { at += 2 + usize(file[at]) + usize(file[at + 1]) * 256 }
+    for bit in [8u8, 16u8] {
+        if flags & bit == 0 { continue }
+        while at < end and file[at] != 0 { at += 1 }
+        at += 1
+    }
+    if flags & 2 != 0 { at += 2 }
+    if at + 8 >= end { fail DAMAGED }
+    return at - from
+}
+
+fn number_at(file: List<u8>, at: usize) -> i64 {
+    return i64(file[at]) + i64(file[at + 1]) * 256 + i64(file[at + 2]) * 65536 + i64(file[at + 3]) * 16777216
+}
+
+// --- reading -------------------------------------------------------------------------------------
+
+// What the next piece is in. The file is one object of sections, a section has groups, tracks or
+// users by name, and each of those has fields, where `nodes` has the settings.
+const FILE: i64 = 1
+const SECTION: i64 = 2
+const HOLDER: i64 = 3
+const NODES: i64 = 4
+const DONE: i64 = 5
+
+/// Reads every whole piece in `window`, and adds the lines they become to `out` the second time.
+pub fn read_more(r: mut Reader, window: List<u8>, now: i64, out: mut List<String>) ! String {
+    loop {
+        var at = usize.wrap(r.at)
+        // Commas are skipped like spaces. This isn't where bad JSON is found, only where it's refused.
+        while at < window.len() and (window[at] <= 32 or window[at] == 44) { at += 1 }
+        // Some editors put a mark at the start of a file.
+        if r.depth == 0 and at + 2 < window.len() and window[at] == 239 { at += 3 }
+        r.at = i64.wrap(at)
+        if at >= window.len() { return }
+        let c = window[at]
+        if r.depth == 0 {
+            if c != b'{' { fail NOT_AN_EXPORT }
+            r.depth = FILE
+            r.at += 1
+            continue
+        }
+        if r.depth == DONE { fail NOT_AN_EXPORT }
+        if c == (if r.depth == NODES { b']' } else { b'}' }) {
+            r.at += 1
+            if r.depth == FILE {
+                if not r.found { fail NOT_AN_EXPORT }
+                r.depth = DONE
+            } else {
+                if r.depth == HOLDER { close(mut r, mut out) }
+                r.depth -= 1
+            }
+            continue
+        }
+        if r.depth == NODES {
+            let end = try piece_end(window, at) else return
+            read_setting(mut r, try value_at(window, at, end), now, mut out)
+            r.at = i64.wrap(end)
+            continue
+        }
+        // A name, then what it names.
+        if c != b'"' { fail NOT_AN_EXPORT }
+        let name_end = try piece_end(window, at) else return
+        var from = name_end
+        while from < window.len() and (window[from] <= 32 or window[from] == 58) { from += 1 }
+        if from >= window.len() { return }
+        let Json.Str(name) = try value_at(window, at, name_end) else fail NOT_AN_EXPORT
+        let opens = window[from]
+        if r.depth == FILE and (name == "groups" or name == "tracks" or name == "users") and opens == b'{' {
+            r.section = name.copy()
+            r.found = true
+            r.depth = SECTION
+            r.at = i64.wrap(from + 1)
+        } else if r.depth == SECTION and opens == b'{' {
+            open(mut r, name)
+            r.depth = HOLDER
+            r.at = i64.wrap(from + 1)
+        } else if r.depth == HOLDER and name == "nodes" and opens == b'[' {
+            r.depth = NODES
+            r.at = i64.wrap(from + 1)
+        } else {
+            let end = try piece_end(window, from) else return
+            if r.depth == HOLDER and not r.holder.is_empty() { try read_field(mut r, name, try value_at(window, from, end), mut out) }
+            r.at = i64.wrap(end)
+        }
+    }
+}
+
+/// Where the value that starts at `at` ends, or none where the rest of it isn't there yet.
+fn piece_end(window: List<u8>, at: usize) -> usize? ! String {
+    var i = at
+    var depth: usize = 0
+    var quoted = false
+    while i < window.len() {
+        let c = window[i]
+        if quoted {
+            if c == b'\\' { i += 1 } else if c == b'"' {
+                quoted = false
+                if depth == 0 { return some(i + 1) }
+            }
+        } else if c == b'"' {
+            quoted = true
+        } else if c == b'{' or c == b'[' {
+            depth += 1
+        } else if c == b'}' or c == b']' {
+            if depth == 0 { return some(i) }
+            depth -= 1
+            if depth == 0 { return some(i + 1) }
+        } else if depth == 0 and (c == 44 or c <= 32) {
+            return some(i)
+        }
+        i += 1
+    }
+    if window.len() - at > MAX_PIECE { fail NOT_AN_EXPORT }
+    return none
+}
+
+fn value_at(window: List<u8>, from: usize, end: usize) -> Json ! String {
+    let text = String.from_utf8(window[from..end]) else fail DAMAGED
+    return match parse(text) { ok(v) => v, err(_) => fail DAMAGED }
+}
+
+fn is_known(r: Reader, name: String) -> bool {
+    return r.known.contains(",{name},")
+}
+
+/// Starts a group, track or user. One LuxPerms can't have is read without a name, and left out.
+fn open(r: mut Reader, given: String) {
+    let name = given.to_lower_root()
+    r.open = false
+    r.label = ""
+    r.weight = ""
+    r.display = ""
+    r.holder = if if r.section == "users" { valid_uuid(name) } else { valid_name(name) } { name.copy() } else { String() }
+    if r.holder.is_empty() {
+        r.refused += 1
+        return
+    }
+    if r.section != "groups" { return }
+    r.groups += 1
+    if not is_known(r, name) { r.known = "{r.known}{name}," }
+}
+
+/// Ends it. A group's weight and display name came with its settings.
+fn close(r: mut Reader, out: mut List<String>) {
+    if r.section == "users" and r.open { r.users += 1 }
+    if r.writing and r.section == "groups" and not r.holder.is_empty() and not (r.weight.is_empty() and r.display.is_empty()) {
+        var weight = r.weight.copy()
+        var display = r.display.copy()
+        for line in r.before.split("\n") {
+            if not line.starts_with("{r.holder}\r") { continue }
+            let rest = line[r.holder.len() + 1..]
+            let split = rest.find("\r") else continue
+            if weight.is_empty() { weight = rest[..split] }
+            if display.is_empty() { display = rest[split + 1..] }
+        }
+        if weight.is_empty() { weight = "0" }
+        out.push("update\t{r.holder}\t{weight}\t{display}")
+    }
+    r.holder = ""
+}
+
+fn read_field(r: mut Reader, name: String, value: Json, out: mut List<String>) ! String {
+    if r.section == "users" and name == "username" {
+        if let text = value.as_str() {
+            if valid_text(text) { r.label = text }
+        }
+    } else if r.section == "tracks" and name == "groups" {
+        var names = List<String>()
+        for i in 0..value.len() {
+            let entry = value.at(i) else continue
+            let text = entry.as_str() else continue
+            let group = text.to_lower_root()
+            if is_known(r, group) { names.push(group) }
+        }
+        r.tracks += 1
+        if r.writing { out.push("track\t{r.holder}\t{names.join(",")}") }
+    }
+}
+
+/// Splits a key on its first dots, leaving escaped ones.
+fn cut(key: String, parts: usize) -> List<String> {
+    var out = List<String>()
+    var part = String()
+    var escaped = false
+    for c in key.runes() {
+        if escaped {
+            part.push(c)
+            escaped = false
+        } else if c == '\\' {
+            escaped = true
+        } else if c == '.' and out.len() + 1 < parts {
+            out.push(part)
+            part = String()
+        } else {
+            part.push(c)
+        }
+    }
+    if escaped { part.push('\\') }
+    out.push(part)
+    return out
+}
+
+/// The worlds a setting is for, "" being all of them, or none where it's limited by anything else.
+fn worlds_of(context: Json?) -> List<String>? {
+    var out = List<String>()
+    if let c = context {
+        for name in c.keys() {
+            let value = c.get(name) else continue
+            var all = List<String>()
+            if let one = value.as_str() { all.push(one.to_lower_root()) } else {
+                for i in 0..value.len() {
+                    if let entry = value.at(i) {
+                        if let one = entry.as_str() { all.push(one.to_lower_root()) }
+                    }
+                }
+            }
+            if name == "world" {
+                for w in all { out.push(match w { "world" => "overworld", "world_nether" => "the_nether", "world_the_end" => "the_end", _ => w.copy() }) }
+            } else if name == "server" {
+                for v in all { if v != "global" { return none } }
+            } else {
+                return none
+            }
+        }
+    }
+    if out.is_empty() { out.push("") }
+    return some(out)
+}
+
+fn read_setting(r: mut Reader, raw: Json, now: i64, out: mut List<String>) {
+    if r.holder.is_empty() or r.section == "tracks" { return }
+    let key = if let k = raw.get("key") { k.as_str() ?? "" } else { "" }
+    let on = if let v = raw.get("value") { v.as_bool() ?? true } else { true }
+    let expiry = if let e = raw.get("expiry") { e.as_i64() ?? 0 } else { 0 }
+    if expiry > 0 and expiry <= now {
+        r.expired += 1
+        return
+    }
+    let worlds = worlds_of(raw.get("context")) else {
+        r.limited += 1
+        return
+    }
+    let lower = key.to_lower_root()
+    if lower.starts_with("r=") {
+        r.regex += 1
+        return
+    }
+    let f = cut(key, 3)
+    let rest = cut(key, 2)
+    let is_group = r.section == "groups"
+    if is_group and f[0] == "weight" and f.len() > 1 {
+        r.weight = if let w = i32.parse(f[1]) { "{w}" } else { "0" }
+        return
+    }
+    if is_group and f[0] == "displayname" and rest.len() > 1 {
+        if valid_text(rest[1]) { r.display = rest[1].copy() } else { r.refused += 1 }
+        return
+    }
+    var node = Node { kind: PERMISSION, key: lower.copy(), value: if on { "true" } else { "false" }, expiry: expiry }
+    var part = false
+    if f[0] == "group" and rest.len() > 1 {
+        node = Node { kind: PARENT, key: rest[1].to_lower_root(), value: "true", expiry: expiry }
+    } else if (f[0] == "prefix" or f[0] == "suffix") and f.len() == 3 and i32.parse(f[1]) != none {
+        node = Node { kind: if f[0] == "prefix" { PREFIX } else { SUFFIX }, key: "", value: f[2].copy(), weight: i32.parse(f[1]) ?? 0, expiry: expiry }
+    } else if f[0] == "meta" and f.len() == 3 {
+        node = Node { kind: META, key: f[1].to_lower_root(), value: f[2].copy(), expiry: expiry }
+    } else if lower.starts_with("essentials.") {
+        let found = from_essentials(lower)
+        // Turning one part off mustn't turn off everything the new name covers.
+        if found != none and (found!.1 or on) {
+            node.key = found!.0.copy()
+            part = not found!.1
+            r.renamed += 1
+        } else {
+            r.unmatched += 1
+        }
+    }
+    if node.kind != PERMISSION and not on {
+        r.refused += 1
+        return
+    }
+    if node.kind == PARENT and r.writing and not is_known(r, node.key) {
+        r.orphans += 1
+        return
+    }
+    for world in worlds {
+        // Everyone is in the default group anyway.
+        if not is_group and node.kind == PARENT and node.key == "default" and world.is_empty() and expiry == 0 { continue }
+        let fields: List<String> = [node.kind.copy(), node.key.copy(), node.value.copy(), "{node.weight}", world.copy(), "{expiry}"]
+        let checked = match read_node(fields) {
+            ok(n) => n,
+            err(_) => {
+                r.refused += 1
+                continue
+            },
+        }
+        if is_group { r.group_settings += 1 } else {
+            // A UUID, their name, `default` and a time, then each group.
+            if not r.open { r.listed += 60 + i64.wrap(r.label.len()) }
+            if checked.kind == PARENT { r.listed += i64.wrap(checked.key.len()) + 1 }
+        }
+        if r.writing {
+            if not r.open { out.push(if is_group { "group\t{r.holder}" } else { "user\t{r.holder}\t{r.label}" }) }
+            out.push(if part { "offer\t{node_line(checked)}" } else { add_line(checked) })
+        }
+        r.open = true
+    }
+}
+
+// --- Calcentials ---------------------------------------------------------------------------------
+
+/// Every permission of Calcentials without `calcentials.`, as site/editor/calcentials.js has them.
+pub const CALCENTIALS: str = "home home.others sethome sethome.others delhome.others sethome.unlimited warp warp.others warpinfo setwarp spawn spawn.others setspawn back back.others tpself tpa tpaall tptoggle.others tpr settpr tpoffline teleport.bypass reply mail mail.sendall mail.clearall ignore msgtoggle msgtoggle.others socialspy socialspy.others helpop helpop.receive heal heal.others feed feed.others broadcast broadcastworld afk afk.others afk.kickexempt god god.others fly fly.others speed speed.others speed.bypass repair motd rules kit kit.others kitreset kitreset.others createkit delkit top bottom ping seen whois playtime near getpos getpos.others compass depth suicide lightning mute tempban kickall jail setjail jail.exempt jump balance balance.others pay paytoggle.others baltop eco worth sell setworth import"
+
+/// Where the name changed: Calcentials' name, then the EssentialsX ones it covers.
+const COVERS: str = "sethome: sethome delhome renamehome|sethome.others: sethome.others renamehome.others|sethome.unlimited: sethome.multiple.unlimited|warp: warp warp.list|warp.others: warp.otherplayers|setwarp: setwarp delwarp|back: back back.ondeath|tpa: tpa tpahere tpaccept tpdeny tpacancel tptoggle tpauto|reply: msg|speed: speed speed.fly speed.walk|repair: repair repair.all|kit: kit kits|tptoggle.others: tptoggle.others tpauto.others|teleport.bypass: teleport.cooldown.bypass teleport.timer.bypass|mail: mail mail.send|pay: pay paytoggle|baltop: balancetop|jail: jail togglejail jails|setjail: setjail deljail"
+
+/// Calcentials' name for an EssentialsX permission, or none. The second is false where the old name
+/// was only one part of the new one, such as `essentials.tpaccept` of `calcentials.tpa`.
+pub fn from_essentials(key: String) -> (String, bool)? {
+    let old = key[11..]
+    if old == "*" or (old.starts_with("kits.") and old.len() > 5) or (old.starts_with("warps.") and old.len() > 6) { return some(("calcentials.{old}", true)) }
+    for line in COVERS.split("|") {
+        let colon = line.find(": ") else continue
+        let name = line[..colon]
+        var i: usize = 0
+        for one in line[colon + 2..].split(" ") {
+            if one == old { return some(("calcentials.{name}", i == 0 or old == name)) }
+            i += 1
+        }
+    }
+    let wild = old.ends_with(".*")
+    for name in CALCENTIALS.split(" ") {
+        if name == old or (wild and name.starts_with(old[..old.len() - 1])) { return some(("calcentials.{old}", true)) }
+    }
+    return none
+}

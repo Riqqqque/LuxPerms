@@ -56,6 +56,7 @@ luxperms-changes	1
 | `group <name>` or `user <uuid> <name>` | The lines below are for this one |
 | `clear` | Remove all of its settings |
 | `add <six fields>`, `+key`, `-key` | Set |
+| `offer <six fields>` | Set, unless the group or user already has a value for it |
 | `remove <six fields>` | Remove |
 | `track <name> <group>,<group>` | Make or replace a track |
 | `untrack <name>` | Delete a track |

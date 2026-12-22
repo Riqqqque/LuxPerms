@@ -1,0 +1,25 @@
+group	admin
+add	parent	default	true	0		0
+add	prefix		&4[A.B] 	100		0
+add	suffix		é{}"]	5		0
+add	meta	homes	5	0		0
+add	permission	fly	false	0	overworld	0
+add	permission	fly	false	0	the_nether	0
+add	permission	temp	true	0		2000000000
+update	admin	100	The Boss
+group	default
++calcentials.home
+offer	permission	calcentials.tpa	true	0		0
+-calcentials.tpa
+-essentials.tpauto
++calcentials.kits.vip
++calcentials.warp.others
++calcentials.home.*
++essentials.nick
+offer	permission	calcentials.speed	true	0		0
+track	staff	default,admin
+user	11111111-2222-3333-4444-555555555555	Alex
+add	parent	admin	true	0		0
+user	33333333-2222-3333-4444-555555555555	
+add	permission	minecraft.command.gamemode	true	0	the_end	0
+add	meta	a.b	c.d	0		0

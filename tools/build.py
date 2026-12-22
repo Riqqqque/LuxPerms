@@ -7,6 +7,7 @@ first time. --server is a Calcite server, which packs the archive and checks its
 --native-dir adds libraries built on other systems with --native-only.
 """
 import argparse
+import gzip
 import io
 import os
 import platform
@@ -15,13 +16,14 @@ import shutil
 import subprocess
 import tempfile
 import zipfile
+import zlib
 
 ROOT = Path(__file__).resolve().parents[1]
 # The nightly of 2026-12-21. Update both together, and README.md with them.
 CALCITE = "b612bf97b9a779b5c834c2de28c75682293bf533"
 SDK_TREE = "541ec282c8d89f02bf4703d867819c2c30804a97"
-MODULES = ("luxperms", "model", "editor", "chat", "store", "commands", "service")
-TESTS = ("model_test", "editor_test")
+MODULES = ("luxperms", "model", "editor", "luckperms", "chat", "store", "commands", "service")
+TESTS = ("model_test", "editor_test", "luckperms_test")
 
 
 def fetch_sdk(checkout):
@@ -33,6 +35,12 @@ def fetch_sdk(checkout):
         raise SystemExit("The SDK in that checkout isn't the pinned one")
     with zipfile.ZipFile(io.BytesIO(git("archive", "--format=zip", tree))) as archive:
         archive.extractall(ROOT / "sdk")
+
+
+def fixed_gzip(data):
+    """Gzip in the one kind of block Python's gzip never picks by itself for a file this long."""
+    packer = zlib.compressobj(9, zlib.DEFLATED, 31, 8, zlib.Z_FIXED)
+    return packer.compress(data) + packer.flush()
 
 
 def library():
@@ -59,6 +67,14 @@ def build(calx, server, format_only, native_only, native_dir):
         src = work / "src"
         run(calx, "fmt", "--check", *(f"{m}.calx" for m in MODULES), cwd=src)
         run(calx, "check", "luxperms.calx", cwd=src)
+        export = (ROOT / "tests/luckperms.json").read_bytes()
+        # What it unpacks to has to need more than one block, and more than the 32 KiB it can refer back to.
+        filler = "".join(f"{n * 7919 % 100003:x}" for n in range(40000))
+        long = export.replace(b'{"metadata":{', b'{"metadata":{"filler":"' + filler.encode() + b'",', 1)
+        for name, data in (("export.json", export), ("export.gz", gzip.compress(export, 9)), ("stored.gz", gzip.compress(export, 0)),
+                           ("long.gz", gzip.compress(long, 6)), ("fixed.gz", fixed_gzip(export))):
+            (src / name).write_bytes(data)
+        shutil.copyfile(ROOT / "tests/luckperms.txt", src / "export.txt")
         for test in TESTS:
             shutil.copyfile(ROOT / "tests" / f"{test}.calx", src / f"{test}.calx")
             run(calx, "run", f"{test}.calx", cwd=src)

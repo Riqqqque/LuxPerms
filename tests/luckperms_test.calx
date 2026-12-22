@@ -1,0 +1,70 @@
+// Reads LuckPerms exports the way an import does, a part at a time.
+import luckperms.{Reader, from_essentials, is_export, read_more, trim, unpack_more}
+import model.{Group, State}
+import std.fs
+
+fn check(passed: bool, what: String) {
+    if not passed { panic("FAIL {what}") }
+}
+
+fn file(name: String) -> List<u8> {
+    return match fs.read(name) { ok(v) => v, err(_) => panic("no {name}") }
+}
+
+/// Everything the file becomes, or why it's refused.
+fn read(data: List<u8>, step: usize) -> (List<String>, Reader) ! String {
+    var s = State()
+    s.groups.insert("default", Group { name: "default" })
+    var lines = List<String>()
+    var r = Reader()
+    loop {
+        var window = List<u8>()
+        while not r.done() {
+            // As between two ticks.
+            r = Reader.of(r.text())
+            window = trim(mut r, window)
+            try unpack_more(mut r, data, 0, data.len(), mut window, step)
+            try read_more(mut r, window, 1000, mut lines)
+            if r.ended and not r.done() { fail "cut short" }
+        }
+        if r.writing { return (lines, r) }
+        check(lines.is_empty(), "the first time makes no changes")
+        r = r.again(s)
+    }
+}
+
+fn refused(data: List<u8>) -> bool {
+    return match read(data, 16384) { ok(_) => false, err(_) => true }
+}
+
+fn main() {
+    let want = (String.from_utf8(file("export.txt")) ?? String()).trim_end()
+    for name in ["export.json", "export.gz", "stored.gz", "long.gz", "fixed.gz"] {
+        let data = file(name)
+        check(is_export(data), "{name} is an export")
+        for step in [16384usize, 1000usize, 61usize] {
+            // The long one takes a while in small steps.
+            if name == "long.gz" and step < 1000 { continue }
+            let (lines, r) = match read(data, step) { ok(v) => v, err(e) => panic("FAIL {name} by {step}: {e}") }
+            check(lines.join("\n") == want, "{name} by {step}:\n{lines.join("\n")}")
+            check(r.groups == 3 and r.users == 2 and r.tracks == 1, "{name} counts")
+            check(r.renamed == 7 and r.unmatched == 2, "{name} renames: {r.renamed} {r.unmatched}")
+            check(r.expired == 1 and r.limited == 2 and r.regex == 1 and r.orphans == 1 and r.refused == 0, "{name} left out: {r.left_out()}")
+        }
+    }
+    let whole = file("export.gz")
+    for cut in [0usize, 1, 5, 17, 30, 200, whole.len() - 9, whole.len() - 1] { check(refused(whole[..cut].copy()), "cut at {cut}") }
+    var i: usize = 12
+    while i < whole.len() {
+        var bad = whole.copy()
+        bad[i] = bad[i] ^ 16
+        check(refused(bad), "damaged at {i}")
+        i += 7
+    }
+    let plain = file("export.json")
+    check(refused(plain[..plain.len() - 3].copy()), "cut JSON")
+    for text in ["", "\{\}", "[]", "\{\"a\":1\}", "\{\"groups\":5\}", "\{\"groups\":\{\"a\":\{\"nodes\":[\{\"key\":\}]\}\}\}", "hello"] { check(refused(text.to_bytes()), "refused: {text}") }
+    check(not is_export("luxperms-changes\t1".to_bytes()) and not is_export([]), "other files aren't exports")
+    check(from_essentials("essentials.") == none and from_essentials("essentials.kits.") == none, "names that aren't whole")
+    print("luckperms ok")
+}

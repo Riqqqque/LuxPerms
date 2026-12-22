@@ -131,7 +131,7 @@ pub fn write_state(ctx: GlobalCtx, s: State) ! AbiError {
     bytes.put_u64_be(mut text, u64.wrap(s.revision + 1))
     text.extend(state_text(s).to_bytes())
     try ctx.data_write(DATA_OWNER_GLOBAL, 0, LIFETIME_SAVED, PERMISSIONS, text_record(text))
-    try set_clock(ctx, s, try index_lines(ctx))
+    try set_clock(ctx, s, reindexed(try index_record(ctx), []).1)
 }
 
 // --- text records --------------------------------------------------------------------------------
@@ -165,18 +165,50 @@ fn lines_of(record: List<u8>) -> List<String> {
     return out
 }
 
-fn set_clock(ctx: GlobalCtx, s: State, lines: List<String>) ! AbiError {
-    var next: i64 = 0
+/// Notes when something next runs out. `listed` is the soonest among users, as `reindexed` gives it.
+fn set_clock(ctx: GlobalCtx, s: State, listed: i64) ! AbiError {
+    var next = listed
     for (_, g) in s.groups {
         let at = next_expiry(g.nodes)
         if at > 0 and (next == 0 or at < next) { next = at }
     }
-    for line in lines {
-        if is_lasting(line) { continue }
-        let u = entry_of(line) else continue
-        if u.expiry > 0 and (next == 0 or u.expiry < next) { next = u.expiry }
-    }
     if (try Clock.of(ctx)).next != next { try Clock { next: next }.put(ctx) }
+}
+
+/// The stored index `record` without the lines of the users `gone`, and the soonest time in what's
+/// left. It goes over the bytes once and copies whole stretches, since with thousands of users a
+/// string for each line takes longer than a call may.
+pub fn reindexed(record: List<u8>, gone: List<String>) -> (List<u8>, i64) {
+    var out = List<u8>()
+    var next: i64 = 0
+    if record.len() <= HEADER + 1 { return (out, next) }
+    let end = record.len() - 1
+    // A UUID's first 8 characters as one number, to tell most lines apart without comparing them.
+    var firsts = Set<u64>()
+    for id in gone { firsts.insert(bytes.u64_be(id.to_bytes(), 0)) }
+    var line = HEADER
+    var from = HEADER
+    while line + 38 < end {
+        // Past the UUID and its tab.
+        var stop = line + 37
+        while stop < end and record[stop] != 10 { stop += 1 }
+        var drop = false
+        if firsts.contains(bytes.u64_be(record, line)) {
+            let id = String.from_utf8(record[line..line + 36]) ?? String()
+            drop = gone.contains(id)
+        }
+        if drop {
+            if line > from { out.extend(record[from..line].copy()) }
+            from = stop + 1
+        } else if not (record[stop - 1] == 48 and record[stop - 2] == 9) {
+            if let u = entry_of(String.from_utf8(record[line..stop]) ?? String()) {
+                if u.expiry > 0 and (next == 0 or u.expiry < next) { next = u.expiry }
+            }
+        }
+        line = stop + 1
+    }
+    if from < end { out.extend(record[from..end].copy()) }
+    return (out, next)
 }
 
 // --- users ---------------------------------------------------------------------------------------
@@ -299,28 +331,27 @@ pub fn load_user(ctx: GlobalCtx, id: Uuid, name: String) -> User ! AbiError {
 /// Stores users and works out the online ones again.
 pub fn save_users(ctx: GlobalCtx, s: State, users: List<User>) ! AbiError {
     if users.is_empty() { return }
-    var kept = Set<String>()
+    var ids = List<String>()
     for u in users {
         let id = read_uuid(u.uuid) else continue
         var text = "{u.name}\n"
         for n in u.nodes { push_node(mut text, n) }
         try ctx.player_data_write(id, HOLDER, text_record(text.to_bytes()))
-        kept.insert(u.uuid.copy())
+        ids.push(u.uuid.copy())
         if let ok(p) = ctx.player_by_uuid(id) {
             if try ctx.player_online(p) { try refresh(ctx, [p]) }
         }
     }
-    var lines = List<String>()
-    for line in try index_lines(ctx) {
-        if not kept.contains(line[..36]) { lines.push(line.copy()) }
-    }
+    var (index, next) = reindexed(try index_record(ctx), ids)
     for u in users {
-        if not u.nodes.is_empty() {
-            lines.push("{u.uuid}\t{u.name}\t{parents_of(s, with_default(u.nodes)).join(",")}\t{next_expiry(u.nodes)}")
-        }
+        if u.nodes.is_empty() { continue }
+        let expiry = next_expiry(u.nodes)
+        if expiry > 0 and (next == 0 or expiry < next) { next = expiry }
+        if not index.is_empty() and index[index.len() - 1] != 10 { index.push(10) }
+        index.extend("{u.uuid}\t{u.name}\t{parents_of(s, with_default(u.nodes)).join(",")}\t{expiry}".to_bytes())
     }
-    try ctx.data_write(DATA_OWNER_GLOBAL, 0, LIFETIME_SAVED, INDEX, text_record(lines.join("\n").to_bytes()))
-    try set_clock(ctx, s, lines)
+    try ctx.data_write(DATA_OWNER_GLOBAL, 0, LIFETIME_SAVED, INDEX, text_record(index))
+    try set_clock(ctx, s, next)
 }
 
 // --- history -------------------------------------------------------------------------------------

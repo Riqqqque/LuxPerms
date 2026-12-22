@@ -55,7 +55,7 @@ Leave `tick-budget-ms` for LuxPerms at its default. A higher one lets Calcite sp
 
 Groups, tracks and users are saved with the world, along with the server's other plugin data. For a copy you can read, run `/lp export backup.txt`. It writes `plugins/luxperms/files/backup.txt`, and `/lp import backup.txt` puts it back.
 
-An import replaces the settings of every group and user in the file. Groups and users that aren't in it stay as they are.
+That import replaces the settings of every group and user in the file. Groups and users that aren't in it stay as they are.
 
 ## Updating and removing
 

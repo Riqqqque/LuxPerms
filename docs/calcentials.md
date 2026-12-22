@@ -29,4 +29,4 @@ Leave Calcentials' `chat_format` empty to keep prefixes in chat. With a format s
 
 ## Coming from EssentialsX
 
-The editor changes `essentials.` permissions to Calcentials' names as it [imports from LuckPerms](luckperms.md). It follows [Calcentials' own table](https://github.com/TrygveDev/calcentials/blob/main/docs/migrating-from-essentialsx.md#permission-nodes) and tells you how many had no match. Those keep their old names, which do nothing. Limits such as `essentials.sethome.multiple.vip` are among them, since Calcentials has one limit for everyone and `calcentials.sethome.unlimited`.
+LuxPerms changes `essentials.` permissions to Calcentials' names as it [imports from LuckPerms](luckperms.md). It follows [Calcentials' own table](https://github.com/TrygveDev/calcentials/blob/main/docs/migrating-from-essentialsx.md#permission-nodes) and tells you how many had no match. Those keep their old names, which do nothing. Limits such as `essentials.sethome.multiple.vip` are among them, since Calcentials has one limit for everyone and `calcentials.sethome.unlimited`.
