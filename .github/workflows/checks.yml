@@ -77,6 +77,10 @@ jobs:
           name: native-windows-x64
           path: build/native
       - run: python tools/build.py --calcite build/calcite --server "$SERVER" --native-dir build/native
+      - name: Check Wasm permission dispatch
+        run: |
+          unzip -p dist/luxperms.calcite plugin.wasm > build/provider.wasm
+          node tests/provider.mjs build/provider.wasm
       - run: python tests/live.py --server "$SERVER" --accept-eula --calcentials build/tools/calcentials.calcite
       - run: python tests/live.py --server "$SERVER" --accept-eula permissions suffix management editor load luckperms
         env:
