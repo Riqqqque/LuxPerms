@@ -11,6 +11,7 @@ import gzip
 import io
 import os
 import platform
+import re
 from pathlib import Path
 import shutil
 import subprocess
@@ -19,9 +20,10 @@ import zipfile
 import zlib
 
 ROOT = Path(__file__).resolve().parents[1]
-# The nightly of 2026-12-22. Update both together, and README.md with them.
-CALCITE = "01b12ff30a692f7ff4f8a72fb60a4115f45454a3"
-SDK_TREE = "add6c244ddce3ec2c1adfe5bdf8294390f1c513f"
+# Calcite API 1.81. Update both together, and README.md with them.
+CALCITE = "7a60eef115d2131e6db4aaecd99d0d08d30171bd"
+SDK_TREE = "01a1c8995d6b8c2329ed69d28ba80908dab2993e"
+SDK = ROOT / "sdk" / SDK_TREE
 MODULES = ("luxperms", "model", "editor", "luckperms", "chat", "store", "commands", "service")
 TESTS = ("model_test", "editor_test", "luckperms_test")
 
@@ -34,7 +36,7 @@ def fetch_sdk(checkout):
     if tree != SDK_TREE:
         raise SystemExit("The SDK in that checkout isn't the pinned one")
     with zipfile.ZipFile(io.BytesIO(git("archive", "--format=zip", tree))) as archive:
-        archive.extractall(ROOT / "sdk")
+        archive.extractall(SDK)
 
 
 def fixed_gzip(data):
@@ -47,6 +49,29 @@ def library():
     """What Calcite calls a native library for this system."""
     system, ending = {"Windows": ("windows", "dll"), "Linux": ("linux", "so"), "Darwin": ("macos", "dylib")}[platform.system()]
     return f"{system}-{'arm64' if platform.machine().lower() in ('arm64', 'aarch64') else 'x64'}.{ending}"
+
+
+def neutral_paths(binary):
+    """Hide the build machine's folders in compiler source locations.
+
+    Keep every string the same length so no code or data offset moves.
+    """
+    def clean(match):
+        path = match.group()
+        tail = re.search(rb"/(?:sdk|src|std|runtime|expand/[0-9a-f]{32})/.*", path)
+        tail = tail.group() if tail else path[path.rindex(b"/"):]
+        tail = re.sub(rb"^/expand/[0-9a-f]{32}/", b"/generated/", tail)
+        return b"build" + b"/" * (len(path) - len(tail) - 5) + tail
+
+    data = binary.read_bytes()
+    fixed = re.sub(rb"(?:[A-Za-z]:|(?<![ -~]))/[ -~]*\.calx(?::\d+)*(?=\0)", clean, data)
+    if len(fixed) != len(data):
+        raise RuntimeError("Source path cleanup changed the binary layout")
+    for private in (Path.home(), ROOT):
+        for text in {str(private), private.as_posix()}:
+            if any(text.lower().encode(code) in fixed.lower() for code in ("utf8", "utf-16-le")):
+                raise RuntimeError(f"{binary.name} still contains a local path")
+    binary.write_bytes(fixed)
 
 
 def build(calx, server, format_only, native_only, native_dir):
@@ -62,7 +87,7 @@ def build(calx, server, format_only, native_only, native_dir):
     (ROOT / "build").mkdir(exist_ok=True)
     with tempfile.TemporaryDirectory(dir=ROOT / "build") as work:
         work = Path(work)
-        shutil.copytree(ROOT / "sdk", work / "sdk")
+        shutil.copytree(SDK, work / "sdk")
         shutil.copytree(source, work / "src", ignore=shutil.ignore_patterns("*_test.calx"))
         src = work / "src"
         run(calx, "fmt", "--check", *(f"{m}.calx" for m in MODULES), cwd=src)
@@ -83,6 +108,7 @@ def build(calx, server, format_only, native_only, native_dir):
         out = src / library()
         cpu = ["--cpu", "x86-64-v2"] if "x64" in out.name else []
         run(calx, "build", "--release", "--plugin", "--plugin-interrupt", "--safe-only", *cpu, "luxperms.calx", "-o", out, cwd=src)
+        neutral_paths(out)
         dist = ROOT / "dist"
         dist.mkdir(exist_ok=True)
         if native_only:
@@ -96,6 +122,7 @@ def build(calx, server, format_only, native_only, native_dir):
         shutil.copytree(ROOT / "assets", bundle / "assets")
         run(calx, "build", "--release", "--target", "wasm32", "--safe-only", "luxperms.calx",
             "-o", bundle / "plugin.wasm", cwd=src)
+        neutral_paths(bundle / "plugin.wasm")
         if not server:
             print("Built and tested. Pass --server to pack the archive.")
             return
@@ -117,7 +144,7 @@ if __name__ == "__main__":
     parser.add_argument("--native-dir", type=Path, help="Folder of libraries built on other systems")
     parser.add_argument("--format", action="store_true", help="Format the sources and stop")
     args = parser.parse_args()
-    if not (ROOT / "sdk" / "calcite.calx").exists():
+    if not (SDK / "calcite.calx").exists():
         if not args.calcite:
             parser.error("--calcite is needed once, to fetch the plugin SDK")
         fetch_sdk(args.calcite.resolve())

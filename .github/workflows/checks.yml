@@ -7,9 +7,8 @@ permissions:
   contents: read
 env:
   # Keep these with the versions in tools/build.py and CONTRIBUTING.md.
-  CALX_VERSION: 0.1.0-nightly.202612220620
-  NIGHTLY: nightly-2026-12-22
-  COMMIT: 01b12ff30a692f7ff4f8a72fb60a4115f45454a3
+  CALX_VERSION: 0.1.0-nightly.202612252353
+  COMMIT: 7a60eef115d2131e6db4aaecd99d0d08d30171bd
 jobs:
   website:
     runs-on: ubuntu-24.04
@@ -51,7 +50,10 @@ jobs:
           repository: ellipog/calcite
           ref: ${{ env.COMMIT }}
           path: build/calcite
-          sparse-checkout: plugins/sdk
+          sparse-checkout: |
+            plugins/sdk
+            src
+            bench/properties
       - name: Get Calx and the server
         env:
           GH_TOKEN: ${{ github.token }}
@@ -59,12 +61,15 @@ jobs:
           mkdir -p build/tools && cd build/tools
           gh release download "v$CALX_VERSION" -R ellipog/calx -p "calx-$CALX_VERSION-linux-x64.tar.gz*"
           sha256sum -c "calx-$CALX_VERSION-linux-x64.tar.gz.sha256"
-          gh release download "$NIGHTLY" -R ellipog/calcite -p calcite-linux-x64-v2.tar.gz -p SHA256SUMS
-          sha256sum -c --ignore-missing SHA256SUMS
-          for f in *.tar.gz; do tar -xzf "$f"; done
+          gh release download v48.0.11 -R bytecodealliance/wasmtime -p wasmtime-v48.0.11-x86_64-linux-c-api.tar.xz
+          echo "e19c436df3926a5e7010fd2540e21e6d6d6e4542278bb4e8a332c8020844b8b6  wasmtime-v48.0.11-x86_64-linux-c-api.tar.xz" | sha256sum -c
+          tar -xf wasmtime-v48.0.11-x86_64-linux-c-api.tar.xz
+          cp wasmtime-v48.0.11-x86_64-linux-c-api/lib/libwasmtime.so .
+          tar -xzf "calx-$CALX_VERSION-linux-x64.tar.gz"
           sudo apt-get install -y -qq clang lld
           echo "$PWD/calx/bin" >> "$GITHUB_PATH"
-          echo "SERVER=$PWD/$(find . -type f -name calcite -perm -u+x | head -1)" >> "$GITHUB_ENV"
+          (cd ../calcite && ../tools/calx/bin/calx build --release --jobs 2 src/calcite.calx -o ../tools/calcite)
+          echo "SERVER=$PWD/calcite" >> "$GITHUB_ENV"
           gh release download v0.3.1 -R TrygveDev/calcentials -p calcentials.calcite
           echo "799a7064bccf0dfb152cbf544c838935a90cdaf2fd280546166e5cd9f0c041c5  calcentials.calcite" | sha256sum -c
       - uses: actions/download-artifact@v4
@@ -73,9 +78,10 @@ jobs:
           path: build/native
       - run: python tools/build.py --calcite build/calcite --server "$SERVER" --native-dir build/native
       - run: python tests/live.py --server "$SERVER" --accept-eula --calcentials build/tools/calcentials.calcite
-      - run: python tests/live.py --server "$SERVER" --accept-eula permissions editor load luckperms
+      - run: python tests/live.py --server "$SERVER" --accept-eula permissions suffix management editor load luckperms
         env:
           LUX_WASM: 1
+      - run: python tests/recovery.py --server "$SERVER" --calcentials build/tools/calcentials.calcite --accept-eula
       - uses: actions/upload-artifact@v4
         with:
           name: luxperms

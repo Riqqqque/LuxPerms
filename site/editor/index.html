@@ -7,53 +7,61 @@
 <meta name="description" content="Edit LuxPerms groups, tracks and users in your browser.">
 <meta name="referrer" content="no-referrer">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; base-uri 'none'; form-action 'none'">
-<link rel="icon" href="../icon.png">
+<link rel="icon" href="../favicon.png">
 <link rel="stylesheet" href="../style.css">
 <link rel="stylesheet" href="editor.css">
 </head>
 <body>
 <header class="top">
-  <a class="brand" href="../"><img class="pixel" src="../icon.png" alt="" width="32" height="32"> LuxPerms</a>
-  <span id="state" class="state"></span>
+  <a class="brand" href="../"><img class="pixel" src="../icon.png" alt="" width="40" height="40"> LuxPerms</a>
+  <span id="state" class="state" role="status"></span>
   <div class="tools">
-    <button id="undo" type="button" title="Undo (Ctrl+Z)">Undo</button>
-    <button id="redo" type="button" title="Redo (Ctrl+Y)">Redo</button>
-    <button id="open" type="button">Open</button>
-    <button id="save" type="button" class="main">Save</button>
+    <button id="undo" type="button" title="Undo (Ctrl+Z)">↶ Undo</button>
+    <button id="redo" type="button" title="Redo (Ctrl+Y)">↷ Redo</button>
+    <button id="open" type="button">Open session</button>
+    <button id="save" type="button" class="main">Save changes</button>
   </div>
 </header>
 
 <main id="start" hidden>
   <div class="start">
-    <h1>Open your permissions</h1>
-    <p>Run <code>/lp editor</code> on your server and click the link it gives you. If it copied a session instead, paste it here.</p>
-    <label for="paste">Session code</label>
-    <textarea id="paste" rows="4" spellcheck="false" autocomplete="off"></textarea>
-    <p id="problem" class="problem" role="alert"></p>
-    <div class="row">
-      <button id="openPaste" type="button" class="main">Open Session</button>
-      <button id="openFile" type="button">Open File</button>
-      <button id="demo" type="button">Try The Demo</button>
-      <button id="back" type="button">Back To Editing</button>
-    </div>
-    <input id="file" type="file" accept=".txt,.json,.gz" hidden>
-    <h2>Moving from LuckPerms?</h2>
-    <p>Run <code>/lp export luckperms</code> on the old server, then open <code>luckperms.json.gz</code> from its LuckPerms folder here. It's read in your browser and isn't sent anywhere.</p>
+    <aside>
+      <img src="../banner.png" alt="LuxPerms" width="1920" height="1080">
+      <h2>Just looking around?</h2>
+      <p>Try managing sample ranks and players without connecting a server.</p>
+      <button id="demo" type="button">Explore demo →</button>
+    </aside>
+    <section>
+      <span class="eyebrow">Permission editor</span>
+      <h1>Open your session</h1>
+      <p>Run <code>/lp editor</code> in game and follow the link. If you got a code instead, paste it below.</p>
+      <label for="paste">Session code or link</label>
+      <textarea id="paste" rows="4" placeholder="Paste your private session here…" spellcheck="false" autocomplete="off"></textarea>
+      <p id="problem" class="problem" role="alert"></p>
+      <div class="row">
+        <button id="openPaste" type="button" class="main">Open session →</button>
+        <button id="openFile" type="button">Import file</button>
+        <button id="back" type="button">Back to editing</button>
+      </div>
+      <input id="file" type="file" accept=".txt,.json,.gz" hidden>
+      <p class="privacy">Your data stays in this browser. Keep the link private. <a href="https://github.com/Riqqqque/LuxPerms/blob/main/docs/editor.md" target="_blank" rel="noopener noreferrer">Editor guide</a></p>
+      <details><summary>Moving from LuckPerms?</summary><p>Run <code>/lp export luckperms</code> on the old server. Choose <strong>Import file</strong> and select <code>luckperms.json.gz</code> from the LuckPerms folder.</p></details>
+    </section>
   </div>
 </main>
 
 <main id="editor" class="editor" hidden>
   <nav aria-label="Groups, tracks and users">
-    <input id="search" type="search" placeholder="Search" aria-label="Search groups, tracks and users">
+    <input id="search" type="search" placeholder="Find a group or player…" aria-label="Search groups, tracks and users">
     <div id="list"></div>
   </nav>
   <section id="view" aria-live="off"></section>
 </main>
 
-<datalist id="nodes"></datalist>
-<datalist id="worlds"><option value="overworld"><option value="the_nether"><option value="the_end"></datalist>
 
-<dialog id="dialog"><form method="dialog"><h2 id="dialogTitle"></h2><div id="dialogBody"></div><div class="row" id="dialogButtons"></div></form></dialog>
+<datalist id="worlds"><option value="overworld"><option value="the_nether"><option value="the_end"><option value="@survival"><option value="@creative"><option value="@adventure"><option value="@spectator"></datalist>
+
+<dialog id="dialog" aria-labelledby="dialogTitle"><form method="dialog"><h2 id="dialogTitle"></h2><div id="dialogBody"></div><div class="row" id="dialogButtons"></div></form></dialog>
 <div id="toast" role="status"></div>
 <script type="module" src="editor.js"></script>
 </body>

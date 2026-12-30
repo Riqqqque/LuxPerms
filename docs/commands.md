@@ -13,9 +13,13 @@ Each command has its own permission. `luxperms.*` gives them all, `luxperms.user
 | `/lp editor` | `luxperms.editor` | Open everything in your browser |
 | `/lp applyedits [code]` | `luxperms.applyedits` | Apply what the editor gave you. Without a code, it offers a box to paste one in. |
 | `/lp search <node>` | `luxperms.search` | Who has a permission set |
+| `/lp verbose <player> on\|off` | `luxperms.verbose` | Log the online player's permission checks and allow, deny or default decisions for up to 60 seconds. Disconnecting stops the trace. |
+| `/lp bulkupdate <users\|groups> <node> <true\|false\|unset> [confirm]` | `luxperms.bulkupdate` | Preview the number of matching holders. Append `confirm` to apply to the current matches. |
 | `/lp log [page]` | `luxperms.log` | The last 200 changes |
 | `/lp export <file>` | `luxperms.export` | Write everything to `plugins/luxperms/files/` |
 | `/lp import <file>` | `luxperms.import` | Read a file from there, or an [export from LuckPerms](luckperms.md) |
+
+Bulk updates change only existing, permanent assignments of that exact key without a world or game mode. Back up first. For example, `/lp bulkupdate groups homes.use false` counts the groups that would change. Click the suggested command to edit it, then send it to apply. If more than 100 users are indexed, use export and import for user changes. Anyone with bulk update access can change staff permissions.
 
 ## Users
 

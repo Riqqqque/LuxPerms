@@ -1,35 +1,33 @@
 # Installing
 
-You need the Calcite nightly of 2026-12-22 or later, on Minecraft Java 26.4.1. Players join with an ordinary client.
+You need Calcite with plugin API 1.81 or later (tested on `7a60eef115`), on Minecraft Java 26.4.1. Players join with an ordinary client.
 
-1. Stop the server and back up its folder.
-2. Download `luxperms.calcite` from the [latest release](https://github.com/Riqqqque/LuxPerms/releases/latest) and put it in `plugins/`.
-3. Add this to `calcite.properties`. If the setting is already there, add `,luxperms` to it.
+Back up the server folder first, including the world and `plugins-data/`. Run only one permission provider. If you are upgrading an existing server, keep your old archive until you have checked the new setup.
 
-   ```properties
-   trusted-plugins=luxperms
-   ```
+1. As a level 4 operator, run `/plugin info luxperms` and check the available version. Use `/plugin install luxperms` to install it. In the console omit the slash.
+2. Review the server's instructions about permissions. Restart the server.
+3. Run `/lp info`. Check for `Deciding Permissions: ON`. If it says OFF, check the provider grant below and remove conflicts with other permission providers.
 
-4. Start the server and run `/lp info`.
-
-Calcite asks one plugin about permissions, so don't run another permission plugin beside it. `/lp info` says `Deciding Permissions: ON` when LuxPerms is the one. While it says `OFF`, the game's own rules apply.
+For a manual install, stop the server, download `luxperms.calcite` from the [Calcite Store](https://calcitemc.com/plugins/luxperms) or [build it](../CONTRIBUTING.md), and place the archive in `plugins/`. Start the server and perform the same check.
 
 ## Native or sandboxed
 
-The file holds native builds for Windows and Linux on x64, and a WebAssembly build that Calcite runs in a sandbox. `trusted-plugins` picks the native one where it can, and native code runs without a sandbox, so only use a file from this project or one you built.
+Use the sandboxed WebAssembly build unless you want native execution. A matching native library can run without a sandbox when you add `luxperms` to the comma-separated `trusted-plugins` list in `calcite.properties`. Only grant that trust to code you have reviewed.
 
-To keep the sandbox, skip step 3. If your `calcite.properties` has `require-trusted-plugins=true`, also add `wasm-plugins=luxperms` to it, and put this in `plugins/capabilities.toml`:
+If you use WebAssembly and `require-trusted-plugins=true`, add `luxperms` to `wasm-plugins` in `calcite.properties`. For sandboxed provider access, merge this grant into `plugins/capabilities.toml`. Preserve your other grants and restart after editing.
 
 ```toml
 [plugins.luxperms]
 grant = ["providers"]
 ```
 
-There's a catch. If the whole server freezes for 50 ms during a permission check, Calcite shuts a sandboxed plugin down until you restart it, and the game's own rules apply until then. A native one carries on. Busy or shared machines freeze like that now and then.
+In strict mode Calcite also requires `session_op` for a provider to grant vanilla commands. A denial still applies. Check your server policy before granting elevated capabilities.
+
+After a stopped WebAssembly call Calcite can start a fresh instance with the saved records. Repeated faults can disable the plugin. To keep it running through repeated faults, set `fault-limit = 0` under the existing `[plugins.luxperms]` table in `plugins/capabilities.toml` and restart. This removes automatic shutdown for LuxPerms, so monitor the log and fix recurring faults.
 
 ## Who can use it
 
-Operators can run every `/lp` command. Give others only the commands they need, such as `luxperms.user.promote`. [Commands](commands.md) lists them all. The console can do everything.
+Level 4 operators can run every `/lp` command by default. Give others only the commands they need, such as `luxperms.user.promote`. [Commands](commands.md) lists them all. The console can do everything.
 
 Anything LuxPerms has no rule for keeps the server's own default, so vanilla commands still need operator level until you give them to a group.
 
@@ -40,6 +38,8 @@ The server writes `plugins/luxperms/config.toml` when it first starts. Run `/plu
 | Setting | Default | |
 | --- | --- | --- |
 | `editor_url` | The editor on GitHub Pages | Where `/lp editor` points |
+| `show_suffixes` | `true` | Show suffixes in chat, in the tab list and above players |
+| `regex_permissions` | `false` | Enable the [pattern syntax](permissions.md#patterns). Review existing `r=` keys first. |
 | `show_prefixes` | `true` | Show prefixes in chat, the tab list and above players. Turn it off if another plugin does this. |
 | `max_settings` | `1500` | The most settings all groups together may hold after an edit or import |
 
@@ -47,7 +47,7 @@ The server writes `plugins/luxperms/config.toml` when it first starts. Run `/plu
 
 Calcite gives each plugin 10 ms of every tick, and keeps asking the permission plugin about each online player's commands so that their list stays right. It uses up to half of the plugin's time for that. LuxPerms does large edits and imports in small steps that fit in the rest.
 
-Leave `tick-budget-ms` for LuxPerms at its default. A higher one lets Calcite spend more of each tick on those questions, which makes the server slower.
+Start with the default `tick-budget-ms` of 10. A higher budget lets the plugin spend more time in each tick. Check the log and measure your workload before increasing it.
 
 `max_settings` keeps groups to a size that fits. Wildcards usually help more than long lists do.
 
@@ -59,4 +59,4 @@ That import replaces the settings of every group and user in the file. Groups an
 
 ## Updating and removing
 
-Replace `luxperms.calcite` and restart. To remove the plugin, delete the file and take `luxperms` out of `trusted-plugins`. The game's own rules apply again.
+Run `/plugin update luxperms` and follow Calcite's restart prompt. To uninstall while keeping your data, run `/plugin remove luxperms`, restart, and remove any LuxPerms entries from your trust and capability settings. Check access again because the game and other plugins will use their own defaults.

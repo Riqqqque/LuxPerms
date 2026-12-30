@@ -4,19 +4,19 @@
 2. Copy that file to `plugins/luxperms/files/` on the Calcite server.
 3. Run `/lp import luckperms.json.gz`.
 
-It tells you what came over, what it renamed and what it left out. The file is checked first, so a damaged one changes nothing. A server with 10,000 players took about a minute, and people can keep playing. Calcite sleeps while nobody is online, so stay connected until it's done.
+It tells you what came over, what it renamed and what it left out. The file is checked first, so a damaged one changes nothing. Large imports can take time. Calcite sleeps while nobody is online, so stay connected until it's done.
 
 LuxPerms can keep about 13,000 players who have settings of their own. An export with more is refused before anything changes. Players who are only in the default group don't count.
 
 Groups and players already in LuxPerms keep what they have, and the import adds to it. Where both set the same permission, the file wins. Run `/lp export backup.txt` first if you might want to go back.
 
-This needs 0.2.0, which isn't out yet. On 0.1.0, use the editor.
+Direct import requires LuxPerms 0.2.0. On 0.1.0, use the editor.
 
 ## Looking it over first
 
-1. Open the [editor](https://riqqqque.github.io/LuxPerms/editor/), press **Open File** and pick `luckperms.json.gz`. Your browser reads it, and it isn't sent anywhere.
+1. Open the [editor](https://riqqqque.github.io/LuxPerms/editor/), press **Import file** and pick `luckperms.json.gz`. Your browser reads it, and it isn't sent anywhere.
 2. Look over what it brought in. It lists anything it left out.
-3. Press **Save**. For a large setup, download the file, put it in `plugins/luxperms/files/` and run `/lp import changes.txt`.
+3. Press **Save changes**. For a large setup, download the file, put it in `plugins/luxperms/files/` and run `/lp import changes.txt`.
 
 ## What comes over
 
@@ -28,11 +28,11 @@ Permission names belong to the plugins that check them. Bukkit names such as `bu
 
 | LuckPerms | LuxPerms |
 | --- | --- |
-| Contexts such as `server` and `gamemode` | Only `world` |
-| Regex permissions (`R=...`) | Not supported. Use wildcards and `{a,b}`. |
-| `/lp verbose` | Not yet. `/lp user <name> permission check` explains one permission. |
-| `/lp bulkupdate` | Not yet. Export, edit the file and import it. |
-| Chat plugins show suffixes | The same. Calcite has no place for a suffix, so LuxPerms stores it for them to read. |
+| Contexts such as `server` and `gamemode` | World and game mode for permission commands. Import only supports world. |
+| Regex permissions (`R=...`) | Opt-in [limited patterns](permissions.md#patterns). Review and enter them manually. |
+| `/lp verbose` | Use `/lp verbose <player> on` for a one-minute server log trace. |
+| `/lp bulkupdate` | [Preview and update](commands.md#general) one global permission at a time. |
+| Chat plugins show suffixes | LuxPerms shows suffixes by default. Set `show_suffixes = false` if another plugin handles them. |
 | Databases and syncing between servers | One server, saved with its world |
 | The editor uploads to bytebin | Nothing is uploaded |
 

@@ -201,7 +201,12 @@ pub fn read_node(fields: List<String>) -> Node ! String {
     let expiry = i64.parse(fields[5]) else fail "invalid expiry {fields[5]}"
     var node = Node { kind: kind.copy(), key: fields[1].copy(), value: fields[2].copy(), weight: weight, world: world_key(fields[4]), expiry: expiry }
     if expiry < 0 { fail "invalid expiry {expiry}" }
-    if not node.world.is_empty() and not valid_world(node.world) { fail "invalid world {node.world}" }
+    if not node.world.is_empty() and not valid_world(node.world) {
+        let split = node.world.find("@") else fail "invalid world {node.world}"
+        if kind != PERMISSION or (split > 0 and not valid_world(node.world[..split])) or not valid_mode(node.world[split + 1..]) {
+            fail "invalid context {node.world}"
+        }
+    }
     if kind == PERMISSION or kind == PARENT {
         node.key = node.key.to_lower_root()
         node.weight = 0
@@ -228,6 +233,10 @@ pub fn valid_world(name: String) -> bool {
         if not ((c >= 'a' and c <= 'z') or (c >= '0' and c <= '9') or c == '_' or c == '-' or c == '.' or c == ':' or c == '/') { return false }
     }
     return true
+}
+
+pub fn valid_mode(mode: String) -> bool {
+    return mode == "survival" or mode == "creative" or mode == "adventure" or mode == "spectator"
 }
 
 // --- stored format -------------------------------------------------------------------------------
@@ -315,12 +324,16 @@ pub fn names_of(text: String) -> List<String> {
 /// Where the nodes that apply in `world` are, those that win a tie first: temporary before
 /// permanent and a world's own before every world's.
 fn in_order(nodes: List<Node>, world: String, now: i64) -> List<usize> {
-    var ranks: List<List<usize>> = [[], [], [], []]
+    var ranks: List<List<usize>> = [[], [], [], [], [], [], [], []]
+    let split = world.find("@") ?? world.len()
+    let place = world[..split]
+    let mode = world[split..]
     for i in 0..nodes.len() {
         if nodes[i].expiry > 0 and nodes[i].expiry <= now { continue }
-        if not nodes[i].world.is_empty() and nodes[i].world != world { continue }
-        let rank: usize = (if nodes[i].expiry > 0 { 0 } else { 2 }) + (if nodes[i].world.is_empty() { 1 } else { 0 })
-        ranks[rank].push(i)
+        // Within each lifetime, prefer both contexts, then world, mode and global.
+        let scope = nodes[i].world.copy()
+        let rank: usize = if scope.is_empty() { 3 } else if scope == world { 0 } else if scope == place { 1 } else if scope == mode { 2 } else { 4 }
+        if rank < 4 { ranks[rank + (if nodes[i].expiry > 0 { 0 } else { 4 })].push(i) }
     }
     var out = List<usize>()
     for rank in ranks {
@@ -386,7 +399,7 @@ fn collect(s: State, nodes: List<Node>, world: String, now: i64, depth: usize, o
     for i in in_order(nodes, world, now) {
         if nodes[i].kind == PERMISSION {
             let value = nodes[i].value == "true"
-            if nodes[i].key.contains("\{") {
+            if nodes[i].key.contains("\{") and not nodes[i].key.starts_with("r=") {
                 for key in expand(nodes[i].key) { out.permissions.push((key.copy(), value)) }
             } else {
                 out.permissions.push((nodes[i].key.copy(), value))
@@ -434,6 +447,20 @@ pub fn worlds_in(s: State, nodes: List<Node>) -> List<String> {
         visited.push(name.copy())
         if let g = s.groups.find(name) {
             for n in g.nodes { note_world(n, mut out, mut waiting) }
+        }
+    }
+    // A mode-only rule must also be considered in each named world, including worlds
+    // where only inherited rules apply. Combined-only rules need no extra records.
+    var modes = List<String>()
+    var places = List<String>()
+    for scope in out {
+        if scope.starts_with("@") { modes.push(scope.copy()) }
+        else if not scope.contains("@") { places.push(scope.copy()) }
+    }
+    for mode in modes {
+        for place in places {
+            let both = "{place}{mode}"
+            if not out.contains(both) { out.push(both) }
         }
     }
     return out
@@ -512,12 +539,59 @@ pub fn closeness(key: String, node: String) -> usize? {
     return none
 }
 
+/// Full ASCII permission match. Each step advances one atom and updates the reachable
+/// input lengths in place, so repeated quantifiers cannot cause recursive backtracking.
+/// None means an unsupported expression. Validation uses an empty input.
+pub fn regex_match(pattern: List<u8>, node: List<u8>) -> bool? {
+    if pattern.is_empty() or pattern.len() > 64 or node.len() > 1024 { return none }
+    var at: usize = if pattern[0] == 94 { 1 } else { 0 }
+    var end = pattern.len()
+    if pattern[end - 1] == 36 { end -= 1 }
+    if at >= end { return none }
+    var reachable: List<bool> = [true]
+    for _i in 0..node.len() { reachable.push(false) }
+    while at < end {
+        var atom = pattern[at]
+        at += 1
+        let any = atom == 46
+        if atom == 92 {
+            // Only escaped punctuation. Unsupported classes such as backslash-d are errors.
+            if at >= end { return none }
+            atom = pattern[at]
+            at += 1
+            if atom != 46 and atom != 42 and atom != 43 and atom != 63 and atom != 92 { return none }
+        } else if not (any or (atom >= 97 and atom <= 122) or (atom >= 48 and atom <= 57) or atom == 45 or atom == 95 or atom == 58 or atom == 47) {
+            return none
+        }
+        let q: u8 = if at < end { pattern[at] } else { 0 }
+        let optional = q == 42 or q == 63
+        let repeatable = q == 42 or q == 43
+        if optional or repeatable { at += 1 }
+        var previous = reachable[0]
+        reachable[0] = optional and previous
+        for i in 0..node.len() {
+            let prior = reachable[i + 1]
+            let consumes = (any or atom == node[i]) and (previous or (repeatable and reachable[i]))
+            reachable[i + 1] = (optional and prior) or consumes
+            previous = prior
+        }
+    }
+    return some(reachable[node.len()])
+}
+
+pub fn valid_regex(key: String) -> bool {
+    return not key.starts_with("r=") or regex_match(key[2..].to_bytes(), []) != none
+}
+
 /// The key that decides `node` and its value, or none where nothing matches.
-pub fn decide(permissions: List<(String, bool)>, node: String) -> (String, bool)? {
+pub fn decide(permissions: List<(String, bool)>, node: String, regex: bool = false) -> (String, bool)? {
     var found: (String, bool)? = none
     var best: usize = 0
     for (key, value) in permissions {
-        let c = closeness(key, node) else continue
+        let pattern = regex and key.starts_with("r=")
+        let score = if pattern { some(1usize) } else { closeness(key, node) }
+        let c = score else continue
+        if pattern and not (regex_match(key[2..].to_bytes(), node.to_bytes()) ?? false) { continue }
         if found == none or c > best {
             best = c
             found = some((key.copy(), value))

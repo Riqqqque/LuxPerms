@@ -1,8 +1,9 @@
+import { catalog, matching, names } from "../site/editor/catalog.js"
 // Checks the web editor's code without a browser: node tests/site_test.mjs
 import assert from "node:assert/strict"
 import { readFileSync } from "node:fs"
 import { NODES, fromEssentials } from "../site/editor/calcentials.js"
-import { CHANGES, changes, duration, emptyState, inherits, node, pack, problem, put, read, removeGroup, unpack } from "../site/editor/format.js"
+import { CHANGES, changes, duration, emptyState, inherits, node, pack, problem, put, read, removeGroup, unpack, validPattern } from "../site/editor/format.js"
 import { importLuckPerms, isLuckPerms } from "../site/editor/luckperms.js"
 
 const ID = "11111111-2222-3333-4444-555555555555"
@@ -10,7 +11,62 @@ const session = ["luxperms-session\t1", "server\t7\t0.1.0", "group\tdefault\t0\t
   "+kick.*", "node\tparent\tdefault\ttrue\t0\t\t0", "node\tprefix\t\t&c[Mod] \t10\t\t0", "node\tpermission\tfly\ttrue\t0\tthe_end\t0",
   "track\tstaff\tdefault,mod", `user\t${ID}\tAlex`, "node\tparent\tmod\ttrue\t0\t\t0"].join("\n")
 
+for (const scope of ["@creative", "overworld@spectator", "pack:arena/one@adventure"]) {
+  assert.equal(problem(node("permission", "fly", true, 0, scope)), "")
+  assert.ok(problem(node("parent", "mod", true, 0, scope)))
+}
+for (const scope of ["@unknown", "@", "world@creative@survival"]) assert.ok(problem(node("permission", "fly", true, 0, scope)))
+for (const key of ["r=^fly\\..+$", "r=a*b?c", "r=abc", "r=\\*"]) assert.ok(validPattern(key), key)
+for (const key of ["r=", "r=^$", "r=.*+", "r=(ab)", "r=\\d", "r=a[0-9]", "r=" + "a".repeat(65)]) assert.ok(!validPattern(key), key)
+
 const base = read(session)
+const fresh = "luxperms-session\t1\nserver\t8\t0.2.0\tobserved\texample.fly\texample.fly\texample.use\t*\ngroup\tdefault\t0\t"
+const observed = read(await unpack(fresh))
+assert.deepEqual(read(await unpack(await pack(fresh))), observed)
+assert.deepEqual(observed.catalog.keys, ["example.fly", "example.use"])
+assert.equal(changes(base, { ...base, catalog: observed.catalog }).count, 0)
+const choices = catalog(observed, ["example.fly", "minecraft.command.say"], names("Other.use,other.use\nother.edit"))
+assert.deepEqual(matching(choices, "FLY example", "example"), [{ key: "example.fly", plugin: "example", source: "Seen on server" }])
+assert.equal(matching(choices, "", "other").length, 2)
+assert.equal(choices.at(-1).source, "Reference")
+assert.equal(catalog(base, []).find(x => x.key === "chat.use").source, "In use")
+assert.throws(() => names("bad.*"))
+assert.throws(() => names("node=oops"))
+assert.throws(() => read(CHANGES + "\nserver\t9\t0.2.0\tobserved\tfoo.bar", base))
+// Registry owners can differ from the name prefix. A namespace can share an explicit node's name.
+const registryText = fresh.replace(/observed[^\n]*/, [
+  "registry", "4", "p", "flight", "0", "travel.fly", "n", "map", "5", "travel.fly",
+  "n", "map", "99", "travel.home", "o", "", "", "travel.fly", "o", "", "", "travel.home.cave",
+].join("\t"))
+const listed = read(await unpack(await pack(registryText)))
+assert.equal(listed.catalog.total, 4)
+assert.equal(listed.catalog.received, 3)
+assert.equal(changes(observed, listed).count, 0)
+const registered = catalog(listed, ["travel.fly", "flight.example"])
+assert.deepEqual(matching(registered, "flight fly", "flight"), [
+  { key: "travel.fly", plugin: "flight", defaultValue: 0, source: "Registered" },
+])
+assert.deepEqual(matching(registered, "", "map"), [])
+assert.deepEqual(matching(registered, "", "travel"), [])
+assert.deepEqual(matching(listed.catalog.namespaces, "", "map").map(n => n.key), ["travel.fly", "travel.home"])
+assert.deepEqual(registered.map(n => n.key), ["travel.fly", "travel.home.cave", "flight.example"])
+assert.equal(registered[1].source, "Seen on server")
+assert.throws(() => read(registryText.replace("registry\t4", "registry\t1")))
+assert.throws(() => read(registryText.replace("travel.home.cave", "*")))
+assert.throws(() => read(registryText.replace("\ttravel.home.cave", "")))
+const selected = structuredClone(listed)
+put(selected.groups[0].nodes, node("permission", registered[0].key, false))
+const saved = changes(listed, selected)
+assert.equal(saved.count, 1)
+assert.doesNotMatch(saved.text, /registry|flight|travel.home/)
+assert.equal(read(saved.text, listed).groups[0].nodes[0].value, "false")
+
+const applied = structuredClone(observed)
+put(applied.groups[0].nodes, node("permission", choices[0].key, false))
+const patch = changes(observed, applied)
+assert.equal(patch.count, 1)
+assert.doesNotMatch(patch.text, /observed|example.use|other.edit/)
+assert.equal(read(patch.text, observed).groups[0].nodes[0].value, "false")
 assert.equal(base.revision, 7)
 assert.deepEqual(base.groups.map(g => g.nodes.length), [2, 4])
 assert.equal(base.users[0].nodes[0].key, "mod")

@@ -31,11 +31,12 @@ motd=LuxPerms tests
 
 
 class Server:
-    def __init__(self, host, plugin, ops=(), granted=True, folder=None, others=()):
+    def __init__(self, host, plugin, ops=(), granted=True, folder=None, others=(), ready="LuxPerms "):
         """`others` has more plugins to install, each an ID, an archive, its grants and its config.
         `granted` is None for a server whose owner set nothing, and False for one that asks for grants
         and got none."""
         budget = os.environ.get("LUX_BUDGET_MS", "10")
+        self.ready = ready
         self.host = Path(host).resolve()
         if folder:
             self.work = folder
@@ -74,7 +75,11 @@ class Server:
         flags = getattr(subprocess, "BELOW_NORMAL_PRIORITY_CLASS", 0) | getattr(subprocess, "CREATE_NO_WINDOW", 0)
         self.process = subprocess.Popen([str(self.host)], cwd=self.work, stdin=subprocess.PIPE, stdout=self.log,
                                         stderr=subprocess.STDOUT, creationflags=flags)
-        self.expect("LuxPerms ", 60)
+        try:
+            self.expect(self.ready, 60)
+        except BaseException:
+            self.__exit__()
+            raise
         return self
 
     def text(self):

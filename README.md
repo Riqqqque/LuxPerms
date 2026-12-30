@@ -1,40 +1,35 @@
 <p align="center">
-  <img src="site/banner.png" alt="LuxPerms, beside a golden key and a stone gate with light in its keyhole">
+  <img src="site/banner.png" alt="LuxPerms. A golden key floats above a torchlit castle gate.">
 </p>
 
 # LuxPerms
 
 Permissions for [Calcite](https://github.com/ellipog/calcite) servers. Put players in groups, decide what each group may do, and change it in game or in your browser. If you've used LuckPerms, the commands will feel familiar.
 
-**Minecraft Java 26.4.1** · **Calcite nightly 2026-12-22** · **Latest release 0.1.0** · **Players need nothing installed**
+**Minecraft Java 26.4.1** · **Calcite API 1.81 (7a60eef115)** · **LuxPerms 0.2.0** · **Players need nothing installed**
 
 [Try the editor](https://riqqqque.github.io/LuxPerms/editor/#demo) · [Install](#install) · [Commands](docs/commands.md) · [Moving from LuckPerms](docs/luckperms.md) · [Contribute](CONTRIBUTING.md)
 
 ## What it does
 
-- **Groups** inherit from each other by weight, and everyone is in `default`.
+- **Groups** let players share permissions. Choose which groups inherit from others and use weights to resolve conflicts.
 - **Tracks** promote and demote players with one command.
-- **Prefixes** show in chat, the tab list and above players. Suffixes and other values are there for chat plugins to read.
-- **Worlds and time**: limit any permission, group or prefix to one world, or let it run out.
+- **Prefixes and suffixes** show in chat, in the tab list and above players.
+- **Contexts and expiry** let you limit permissions by world, game mode or time.
 - **Wildcards** such as `minecraft.command.*`, and shorthand such as `homes.{set,delete}`.
-- **A web editor** that needs no account, no open port and no server of ours. Your permissions travel inside the link itself.
+- **A web editor** that needs no account, no open port and no server of ours. Browse permissions registered or checked by other plugins, then allow or deny several at once. Your settings travel inside the private link.
 - **Import** from LuckPerms, with a list of anything that didn't fit.
 - **Works with [Calcentials](docs/calcentials.md)**, down to renaming your old EssentialsX permissions.
 
 ## Install
 
-1. Download `luxperms.calcite` from the [latest release](https://github.com/Riqqqque/LuxPerms/releases/latest), or [build it](CONTRIBUTING.md#the-plugin). Put it in your server's `plugins/` folder.
-2. Add this to `calcite.properties`. If the setting is already there, add `,luxperms` to it. It lets LuxPerms answer permission checks and run at full speed.
-
-   ```properties
-   trusted-plugins=luxperms
-   ```
-
-3. Restart the server and run `/lp info`. It should say `Deciding Permissions: ON`.
-
-Operators can use every `/lp` command straight away. [More on installing](docs/install.md)
+1. Back up your world and plugin data. Use a Calcite build with plugin API 1.81 or later and only one permission provider.
+2. As a level 4 operator, run `/plugin install luxperms` from the [Calcite Store](https://calcitemc.com/plugins/luxperms). Restart the server.
+3. Run `/lp info` and confirm `Deciding Permissions: ON`. If it says OFF, check [installation and provider grants](docs/install.md#native-or-sandboxed) before assigning ranks.
 
 ## Your first groups
+
+Replace Alex with a player who has joined. This example lets moderators kick players. See [Ranks and groups](docs/ranks.md) to add more members, set exceptions and promote players.
 
 ```
 /lp creategroup mod
@@ -43,7 +38,7 @@ Operators can use every `/lp` command straight away. [More on installing](docs/i
 /lp user Alex parent add mod
 ```
 
-Or run `/lp editor`, click the link, make your changes, press **Save** and paste the code back in game. Everything applies at once, without a restart.
+Or run `/lp editor`, click the link, make your changes, press **Save changes** and paste the code back in game. Everything applies at once, without a restart.
 
 If a player can or can't do something and you don't know why, ask:
 
@@ -56,6 +51,7 @@ If a player can or can't do something and you don't know why, ask:
 | | |
 | --- | --- |
 | [Installing](docs/install.md) | Trusting it, settings, backups and large servers |
+| [Ranks and groups](docs/ranks.md) | A worked example with two players, temporary access and promotions |
 | [Commands](docs/commands.md) | Every command, and the permission for each |
 | [How permissions are decided](docs/permissions.md) | Inheritance, weights, wildcards, worlds and expiry |
 | [Web editor](docs/editor.md) | Using it, what it sends, and hosting your own |

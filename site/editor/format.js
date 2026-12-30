@@ -21,7 +21,7 @@ export async function pack(text) {
 /** The text in a code, a link that ends in one, a `/lp applyedits` command or plain text. */
 export async function unpack(given) {
   const text = given.trim()
-  if (text.startsWith("luxperms-")) return text
+  if (text.startsWith("luxperms-")) return given.trimStart()
   const code = text.split(/[\s#]/).pop().replaceAll("-", "+").replaceAll("_", "/").replace(/=+$/, "")
   try {
     const bytes = Uint8Array.from(atob(code), c => c.charCodeAt(0))
@@ -43,10 +43,21 @@ export function slot(n) {
   return n.kind === "prefix" || n.kind === "suffix" ? `${base}\t${n.weight}\t${n.value}` : base
 }
 
+// Mirror the server's restricted pattern syntax without executing user input.
+export function validPattern(key) {
+  if (!key.startsWith("r=")) return true
+  const pattern = key.slice(2)
+  return pattern.length <= 64 && /^\^?(?:(?:[a-z0-9_.:/-]|\\[.*+?\\])[*+?]?)+\$?$/.test(pattern)
+}
+
 /** Why a node can't be stored, or an empty string. */
 export function problem(n) {
   if (!KINDS.includes(n.kind)) return `Unknown type ${n.kind}.`
-  if (n.world && !/^[a-z0-9_\-.:/]{1,100}$/.test(n.world)) return "World names use lowercase letters, numbers and _ - . : /"
+  if (n.world && !/^[a-z0-9_\-.:/]{1,100}$/.test(n.world)) {
+    if (n.kind !== "permission" || !/^[a-z0-9_\-.:/]{0,100}@(survival|creative|adventure|spectator)$/.test(n.world)) {
+      return "Use a world name, @creative or a combination such as overworld@creative."
+    }
+  }
   if (!Number.isInteger(n.weight)) return "Weights are whole numbers."
   if (!Number.isSafeInteger(n.expiry) || n.expiry < 0) return "That time isn't valid."
   if (n.kind === "parent") return validName(n.key) ? "" : "Group names use lowercase letters, numbers, _ - and ."
@@ -107,7 +118,32 @@ export function read(text, onto = emptyState()) {
       continue
     }
     const [op, ...f] = line.split("\t")
-    if (op === "server") [s.revision, s.plugin] = [Number(f[0]), f[1]]
+    if (op === "server") {
+      if (head !== SESSION) throw new Error("Server metadata belongs in a session.")
+      ;[s.revision, s.plugin] = [Number(f[0]), f[1]]
+      if (f[2] === "registry") {
+        const total = Number(f[3])
+        const nodes = [], namespaces = [], keys = []
+        const invalid = () => { throw new Error("Invalid permission registry. Open a fresh editor session.") }
+        if (!Number.isSafeInteger(total) || total < 0 || !f[3] || f.length % 4) invalid()
+        for (let i = 4; i < f.length; i += 4) {
+          const [kind, plugin, value, key] = f.slice(i, i + 4)
+          if (key.length > 128 || !/^[a-z0-9_-]+(?:\.[a-z0-9_-]+)*$/.test(key)) invalid()
+          if (kind === "o" && !plugin && !value) keys.push(key)
+          else {
+            if (!["p", "n"].includes(kind) || !plugin || !/^\d+$/.test(value)) invalid()
+            const list = kind === "p" ? nodes : namespaces
+            list.push({ key, plugin, defaultValue: Number(value) })
+          }
+        }
+        const received = nodes.length + namespaces.length
+        if (received > total) invalid()
+        s.catalog = { total, received, nodes, namespaces, keys, source: "Seen on server" }
+      } else if (f[2] === "observed" || f[2] === "registered") {
+        const keys = f.slice(3).filter(k => /^[a-z0-9_][a-z0-9_.:-]{0,199}$/.test(k))
+        s.catalog = { source: f[2] === "observed" ? "Seen on server" : "Registered", keys: [...new Set(keys)] }
+      }
+    }
     else if (op === "node" || op === "add") put(need(holder).nodes, readNode(f))
     else if (op === "remove") {
       const gone = slot(readNode(f))

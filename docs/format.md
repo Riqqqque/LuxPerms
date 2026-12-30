@@ -16,16 +16,18 @@ A setting has six fields:
 | key | The permission, group or meta key. Empty for a prefix or suffix. |
 | value | `true` or `false` for a permission, `true` for a parent, otherwise the text |
 | weight | The priority of a prefix or suffix, otherwise `0` |
-| world | Such as `the_nether`, or empty for all |
+| world | Empty for all, or a world such as `the_nether`. Permissions can also use `@creative` or `the_nether@creative` |
 | expiry | Seconds since 1970, or `0` for never |
 
-A permission for every world that doesn't expire has a short form: `+key` for `true` and `-key` for `false`.
+A permission with an empty world field that doesn't expire has a short form: `+key` for `true` and `-key` for `false`.
 
 Two settings are the same one, so the later replaces the earlier, if their kind, key and world match and both or neither expire. Prefixes and suffixes must also match in weight and text.
 
 ## Session
 
-What `/lp editor` gives you.
+What `/lp editor` gives you. The `server` row can append `registry`, a count of all registered nodes and namespaces, then repeated groups of four tab-separated fields. Each group holds the kind (`p` for permission, `n` for namespace, `o` for observed), owner plugin ID, numeric Calcite permission default and name. Observed names leave owner and default empty and do not count toward the total. If fewer registrations arrive than the total, the list is incomplete. A namespace can share a name with an explicit permission. Never turn declarations into player grants.
+
+Older sessions may append `observed` followed by tab-separated plugin permission names. These optional suggestions are limited to 3,072 bytes including their separators and omitted when the session has no room. They never appear in the changes file as metadata.
 
 ```
 luxperms-session	1

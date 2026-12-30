@@ -1,5 +1,5 @@
 // Checks the permission rules without a server. tools/build.py runs it from src/.
-import model.{DEFAULT_GROUP, Group, META, Node, PARENT, PERMISSION, PREFIX, State, Step, closeness, decide, drop_node, expand, inherits, primary_group, prune, put_node, read_duration, read_node, read_state, resolve, show_duration, state_text, step, with_default, fields_of, node_line, worlds_in, world_key}
+import model.{DEFAULT_GROUP, Group, META, Node, PARENT, PERMISSION, PREFIX, State, Step, closeness, decide, drop_node, expand, inherits, primary_group, prune, put_node, read_duration, read_node, read_state, resolve, show_duration, state_text, step, with_default, fields_of, node_line, worlds_in, world_key, valid_regex, regex_match}
 
 fn check(passed: bool, what: String) {
     if not passed { panic("FAIL {what}") }
@@ -54,6 +54,30 @@ fn main() {
     check(primary_group(s, []) == DEFAULT_GROUP, "default primary group")
     check(inherits(s, "admin", "default") and not inherits(s, "default", "admin"), "loops found")
     check(worlds_in(s, [parent("admin")]).join(",") == "arena", "worlds found")
+    let scoped: List<Node> = [perm("fly", false), perm("fly", true, "@creative"), perm("fly", false, "arena"), perm("fly", true, "arena@spectator")]
+    check(answer(s, scoped, "fly", "outside@creative") == "true", "mode beats global")
+    check(answer(s, scoped, "fly", "arena@creative") == "false", "world beats mode")
+    check(answer(s, scoped, "fly", "arena@spectator") == "true", "combined beats world")
+    check(answer(s, scoped, "fly", "outside@spectator") == "false", "world restriction retained")
+    check(answer(s, scoped, "fly", "outside") == "false", "no mode does not grant")
+    check(worlds_in(s, [parent("mod"), perm("fly", false, "@creative")]).contains("arena@creative"), "mode crossed with inherited world")
+    check(not refused(fields_of(node_line(scoped[1]))) and not refused(fields_of(node_line(scoped[3]))), "game mode fields round trip")
+    check(refused(["permission", "fly", "true", "0", "arena@unknown", "0"]), "invalid game mode")
+    check(refused(["permission", "fly", "true", "0", "arena@creative@survival", "0"]), "repeated game mode")
+    check(refused(["parent", "mod", "true", "0", "@creative", "0"]), "mode is permission only")
+    let patterns: List<(String, bool)> = [("*", false), ("r=^tool\\.ab+c?d.*", true), ("tool.abd", false)]
+    check((decide(patterns, "tool.abbd") ?? (String(), true)).1 == false, "regex off by default")
+    check((decide(patterns, "tool.abbd", true) ?? (String(), false)).1 == true, "regex beats star")
+    check((decide(patterns, "tool.abd", true) ?? (String(), true)).1 == false, "exact beats regex")
+    check(regex_match("a+b?c*".to_bytes(), "aaabcc".to_bytes()) == some(true), "quantifiers")
+    check(regex_match("a+b?c*".to_bytes(), "a".to_bytes()) == some(true), "optional arguments")
+    check(regex_match("a+b?c*".to_bytes(), "b".to_bytes()) == some(false), "plus requires one")
+    check(regex_match("x\\.y".to_bytes(), "xay".to_bytes()) == some(false), "escaped dot")
+    check(regex_match(".*a.*a.*a.*z".to_bytes(), "aaaaaaaaaaaaaaaaaa".to_bytes()) == some(false), "overlapping repetitions")
+    for key in ["r=", "r=(", "r=.*+", "r=x|y", "r=^", "r=\\d", "r=a[0-9]", "r=aaaaaaaabbbbbbbbccccccccddddddddeeeeeeeeffffffffgggggggghhhhhhhhi"] {
+        check(not valid_regex(key), "invalid expression {key}")
+    }
+
     // A loop that reached the file by hand still ends.
     var looped = world()
     var d = looped.groups["default"].copy()

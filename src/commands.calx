@@ -4,20 +4,21 @@ module commands
 import calcite.{AbiError, CAP_PROVIDERS, DATA_OWNER_GLOBAL, GlobalCtx, LIFETIME_SESSION, Player, RegionCtx, Task, Uuid, World}
 import calcite.attrs.{Owner, io, session, task}
 import calcite.kit
+import calcite.permissions.{registrations}
 import calcite.kit.{CommandInput, FileOp, IoResult, Source, TaskOn, arg_text, cancel_task, from_bytes, to_bytes}
 import chat.{Line}
-import editor.{CHANGES, Cursor, Editing, MAX_TEXT, NOT_CHANGES, UserEdit, apply, export_lines, finished, lines_at, pack, remove_group, SESSION, unpack, decoded, inflated, valid_uuid, add_line, spelled_out, keys_of}
+import editor.{CHANGES, Cursor, Editing, MAX_PACKED, MAX_TEXT, NOT_CHANGES, UserEdit, apply, export_lines, finished, lines_at, pack, remove_group, SESSION, unpack, decoded, inflated, valid_uuid, add_line, spelled_out, keys_of}
 import luckperms.{CALCENTIALS, Reader, is_export, read_more, trim, unpack_more}
-import model.{DEFAULT_GROUP, Group, META, Node, PARENT, PERMISSION, PREFIX, SUFFIX, State, Step, User, decide, drop_node, fields_of, inherits, is_short, needs_default, node_line, primary_group, put_node, read_duration, read_node, resolve, show_duration, step, valid_name, valid_text, with_default, world_key}
+import model.{DEFAULT_GROUP, Group, META, Node, PARENT, PERMISSION, PREFIX, SUFFIX, State, Step, User, decide, drop_node, fields_of, inherits, is_short, needs_default, node_line, primary_group, put_node, read_duration, read_node, resolve, show_duration, step, valid_name, valid_permission, valid_text, with_default, world_key, valid_world, valid_mode, valid_regex}
 import std.nbt.{Tag}
-import store.{Config, HEADER, History, entry_name, entry_of, decide_in, index_head, index_lines, index_record, line_from, members_in, rules_of, load_state, load_user, note, now, read_uuid, refresh_all, save_state, save_users, stored_state, stored_user, text_record, uuid_text, write_state}
+import store.{Config, HEADER, History, entry_name, entry_of, decide_in, index_head, index_lines, index_record, line_from, members_in, rules_of, load_state, load_user, note, now, observed_permissions, read_uuid, refresh_all, save_state, save_users, stored_state, stored_user, text_record, uuid_text, write_state}
 
 pub const BASE: str = "luxperms.use"
 pub const OPERATOR: str = "luxperms.operator"
 
 /// What can follow /lp.
 pub fn words() -> List<String> {
-    return ["help", "info", "editor", "applyedits", "user", "group", "track", "creategroup", "deletegroup", "listgroups", "createtrack", "deletetrack", "listtracks", "search", "log", "import", "export"]
+    return ["help", "verbose", "bulkupdate", "info", "editor", "applyedits", "user", "group", "track", "creategroup", "deletegroup", "listgroups", "createtrack", "deletetrack", "listtracks", "search", "log", "import", "export"]
 }
 const VERSION: str = "0.2.0"
 const PAGE: usize = 12
@@ -101,6 +102,7 @@ struct Rights {
     /// The player's rules as `answer` in store.calx reads them.
     rules: List<u8> = List<u8>()
     world: List<u8> = List<u8>()
+    mode: u32 = 4
 }
 
 impl Rights {
@@ -108,16 +110,20 @@ impl Rights {
         let p = source.player() else return Rights()
         if not (try active(ctx)) { return Rights { player: some(p) } }
         var world = List<u8>()
+        var mode: u32 = 4
         for online in try ctx.server_players() {
-            if online.player == p.raw { world = world_key(try ctx.world_name(World { raw: online.world })).to_bytes() }
+            if online.player == p.raw {
+                world = world_key(try ctx.world_name(World { raw: online.world })).to_bytes()
+                mode = online.game_mode
+            }
         }
-        return Rights { player: some(p), answering: true, operator: operator, rules: try rules_of(ctx, p), world: world }
+        return Rights { player: some(p), answering: true, operator: operator, rules: try rules_of(ctx, p), world: world, mode: mode }
     }
 
     fn has(self, ctx: GlobalCtx, node: String) -> bool ! AbiError {
         let p = self.player else return true
         if not self.answering { return try ctx.permission_check(p, node) }
-        return match decide_in(self.rules, self.world, node.to_bytes()) {
+        return match decide_in(self.rules, self.world, node.to_bytes(), self.mode) {
             0 => false,
             1 => true,
             _ => self.operator,
@@ -175,6 +181,8 @@ fn dispatch(c: mut Call) ! Stop {
     match first {
         "" | "help" => help(mut c),
         "info" => try info(mut c),
+        "verbose" => try verbose(mut c),
+        "bulkupdate" => try bulk_update(mut c),
         "editor" => try open_editor(mut c),
         "applyedits" => try apply_edits(mut c),
         "user" => try user(mut c),
@@ -212,6 +220,8 @@ fn help(c: mut Call) {
         ("user <name> permission check <node>", "See why a player has a permission"),
         ("search <node>", "Who has a permission set"),
         ("log", "Recent changes"),
+        ("verbose <player> on", "Log permission checks for one minute"),
+        ("bulkupdate <users|groups> <node> <true|false|unset>", "Preview a permission change"),
     ] {
         var row = Line.new()
         let cut = usage.find("<") ?? usage.len()
@@ -219,6 +229,95 @@ fn help(c: mut Call) {
         row.command("/lp {usage}", fill)
         row.bar()
         row.plain(about)
+        c.say(row)
+    }
+}
+
+/// A short diagnostic window for one online player. Sessions end on disconnect.
+@session(per: Owner.Player)
+pub struct Trace {
+    pub name: String = ""
+    pub until: i64 = 0
+}
+
+fn verbose(c: mut Call) ! Stop {
+    try c.allow("verbose")
+    let name = try c.need(1, "verbose <player> <on|off>")
+    let mode = c.lower(2)
+    if c.words.len() != 3 or (mode != "on" and mode != "off") { fail Stop.Say("Usage: /lp verbose <player> <on|off>") }
+    let ok(p) = c.ctx.player_by_name(name) else fail Stop.Say("That player must be online.")
+    let end = if mode == "on" { (try now(c.ctx)) + 60 } else { 0 }
+    let trace = Trace { name: try c.ctx.player_name(p), until: end }
+    try trace.put(c.ctx, p)
+    var l = Line.new()
+    l.field("Player", try c.ctx.player_name(p))
+    l.flag("Verbose", mode == "on")
+    if mode == "on" { l.field("Server Log", "60 seconds") }
+    c.say(l)
+}
+
+/// Only existing permanent, global assignments match. Never create a grant on an unrelated holder.
+fn replace_permission(nodes: mut List<Node>, key: String, value: String) -> bool {
+    let n = Node { kind: PERMISSION, key: key.copy(), value: value.copy() }
+    if value == "unset" { return drop_node(mut nodes, n) }
+    var found = false
+    for old in nodes {
+        if old.kind == PERMISSION and old.key == key and old.world.is_empty() and old.expiry == 0 {
+            found = true
+            break
+        }
+    }
+    return found and put_node(mut nodes, n)
+}
+
+fn bulk_update(c: mut Call) ! Stop {
+    try c.allow("bulkupdate")
+    let scope = c.lower(1)
+    let key = c.lower(2)
+    let value = c.lower(3)
+    let commit = c.words.len() == 5 and c.lower(4) == "confirm"
+    if (not commit and c.words.len() != 4) or (scope != "users" and scope != "groups") or not valid_permission(key) or (value != "true" and value != "false" and value != "unset") {
+        fail Stop.Say("Usage: /lp bulkupdate <users|groups> <node> <true|false|unset> [confirm]")
+    }
+    if (try Import.of(c.ctx)).running { fail Stop.Say("Wait for the import to finish.") }
+    var s = try load_state(c.ctx)
+    var users = List<User>()
+    var count: usize = 0
+    if scope == "groups" {
+        var groups = s.groups.copy()
+        for (name, g) in s.groups {
+            var changed = g.copy()
+            if replace_permission(mut changed.nodes, key, value) {
+                groups.insert(name.copy(), changed)
+                count += 1
+            }
+        }
+        s.groups = groups
+    } else {
+        let (lines, total) = try index_head(c.ctx, EDITOR_USERS)
+        if total > EDITOR_USERS { fail Stop.Say("More than {EDITOR_USERS} users. Export and edit the file instead.") }
+        for line in lines {
+            let entry = entry_of(line) else fail Stop.Say("Unreadable user index.")
+            let id = read_uuid(entry.uuid) else fail Stop.Say("Invalid user ID.")
+            var u = try load_user(c.ctx, id, entry.name)
+            if replace_permission(mut u.nodes, key, value) { users.push(u) }
+        }
+        count = users.len()
+    }
+    if commit and count > 0 {
+        if scope == "groups" { try save_state(c.ctx, s) } else { try save_users(c.ctx, s, users) }
+        try c.changed("Updated {count} {scope}: {key} = {value}")
+        return
+    }
+    var l = Line.new()
+    l.field("Preview", "{count} {scope}")
+    l.field("Permission", key)
+    l.field("Value", value)
+    c.say(l)
+    if count > 0 {
+        var row = Line.new()
+        let command = "/lp bulkupdate {scope} {key} {value} confirm"
+        row.command(command, command)
         c.say(row)
     }
 }
@@ -306,7 +405,7 @@ fn holder_row(kind: String, name: String, n: Node) -> Line {
     var l = Line.new()
     l.field(kind, name)
     l.span(" {n.value}", if n.value == "true" { "green" } else { "red" })
-    if not n.world.is_empty() { l.field("World", n.world) }
+    context_fields(mut l, n.world)
     return l
 }
 
@@ -410,14 +509,29 @@ fn user_info(c: mut Call, s: State, u: User, at: i64) {
 
 // --- settings shared by users and groups ---------------------------------------------------------
 
-/// Reads `world=<name>` from the words after `from`.
+fn context_fields(l: mut Line, scope: String) {
+    let split = scope.find("@") ?? scope.len()
+    if split > 0 { l.field("World", scope[..split]) }
+    if split < scope.len() { l.field("Game Mode", scope[split + 1..]) }
+}
+
+/// Permission contexts share the existing world field. World names cannot contain @.
 fn world_word(c: Call, from: usize) -> String ! Stop {
+    var world = String()
+    var mode = String()
     for i in from..c.words.len() {
         let w = c.lower(i)
-        if w.starts_with("world=") { return world_key(w[6..]) }
-        fail Stop.Say("Unknown option: {w}. Limit it to a world with world=the_nether.")
+        if w.starts_with("world=") and world.is_empty() {
+            world = world_key(w[6..])
+            if not valid_world(world) { fail Stop.Say("Choose one valid world.") }
+        } else if w.starts_with("gamemode=") and c.lower(2) == "permission" and mode.is_empty() {
+            mode = w[9..]
+            if not valid_mode(mode) { fail Stop.Say("Choose survival, creative, adventure or spectator.") }
+        } else {
+            fail Stop.Say("Unknown or repeated option: {w}. Use world=<name> once, or gamemode=<mode> for permissions.")
+        }
     }
-    return String()
+    return if mode.is_empty() { world } else { "{world}@{mode}" }
 }
 
 fn expiry_word(c: Call, i: usize, usage: String) -> i64 ! Stop {
@@ -441,7 +555,9 @@ fn shown(n: Node, at: i64) -> String {
         META => "{n.key} = {n.value}",
         _ => "{n.kind} {n.weight} \"{n.value}\"",
     }
-    if not n.world.is_empty() { out.push_str(" in {n.world}") }
+    let split = n.world.find("@") ?? n.world.len()
+    if split > 0 { out.push_str(" in {n.world[..split]}") }
+    if split < n.world.len() { out.push_str(" in {n.world[split + 1..]} mode") }
     if n.expiry > 0 { out.push_str(" for {show_duration(n.expiry - at)}") }
     return out
 }
@@ -463,7 +579,7 @@ fn list_nodes(c: mut Call, title: String, name: String, nodes: List<Node>, kinds
         let key = if n.kind == PERMISSION or n.kind == PARENT or n.kind == META { n.key.copy() } else { "{n.kind} {n.weight}" }
         l.span("{key}: ", "aqua")
         l.span(n.value, if n.value == "false" { "red" } else { "green" })
-        if not n.world.is_empty() { l.field("World", n.world) }
+        context_fields(mut l, n.world)
         if n.expiry > 0 { l.field("Expires", show_duration(n.expiry - at)) }
         c.say(l)
     }
@@ -504,27 +620,27 @@ fn settings(c: mut Call, s: State, nodes: mut List<Node>, topic: String, kind: S
     match topic {
         "permission" => match action {
             "set" => {
-                node.key = try c.need(4, "{place} <node> [true|false] [world=<name>]")
+                node.key = try c.need(4, "{place} <node> [true|false] [world=<name>] [gamemode=<mode>]")
                 let value = c.lower(5)
                 let given = value == "true" or value == "false"
                 if given { node.value = value }
                 node.world = try world_word(c, if given { 6 } else { 5 })
             },
             "settemp" => {
-                let usage = "{place} <node> <true|false> <time> [world=<name>]"
+                let usage = "{place} <node> <true|false> <time> [world=<name>] [gamemode=<mode>]"
                 node.key = try c.need(4, usage)
                 node.value = (try c.need(5, usage)).to_lower_root()
                 node.expiry = try expiry_word(c, 6, usage)
                 node.world = try world_word(c, 7)
             },
             "unset" | "unsettemp" => {
-                node.key = try c.need(4, "{place} <node> [world=<name>]")
+                node.key = try c.need(4, "{place} <node> [world=<name>] [gamemode=<mode>]")
                 node.world = try world_word(c, 5)
                 if action == "unsettemp" { node.expiry = 1 }
                 add = false
             },
             "check" => {
-                let asked = try c.need(4, "{place} <node> [world=<name>]")
+                let asked = try c.need(4, "{place} <node> [world=<name>] [gamemode=<mode>]")
                 let world = try world_word(c, 5)
                 try check(mut c, s, nodes, kind, name, asked, world)
                 return false
@@ -610,6 +726,10 @@ fn settings(c: mut Call, s: State, nodes: mut List<Node>, topic: String, kind: S
         },
     }
     let clean = try checked(node)
+    if add and clean.kind == PERMISSION and clean.key.starts_with("r=") {
+        if not (try Config.get(c.ctx)).regex_permissions { fail Stop.Say("Enable regex_permissions before adding an r= rule.") }
+        if not valid_regex(clean.key) { fail Stop.Say("Use an r= pattern up to 64 bytes with literals, dot, *, + or ?. Groups and classes are unsupported.") }
+    }
     if add {
         if not put_node(mut nodes, clean) and action != "set" { fail Stop.Say("{name} already has {shown(clean, at)}.") }
         try c.changed(if clean.kind == PARENT { "Added {name} to {shown(clean, at)}" } else { "Set {shown(clean, at)} for {name}" })
@@ -628,7 +748,8 @@ fn check(c: mut Call, s: State, nodes: List<Node>, kind: String, name: String, a
     let e = resolve(s, mine, world, at)
     var l = Line.new()
     l.field("Permission", node)
-    let found = decide(e.permissions, node) else {
+    let regex = (try Config.get(c.ctx)).regex_permissions
+    let found = decide(e.permissions, node, regex) else {
         l.span(" not set", "gray")
         l.bar()
         l.plain("The server's own default applies, which depends on operator level.")
@@ -649,7 +770,7 @@ fn check(c: mut Call, s: State, nodes: List<Node>, kind: String, name: String, a
         for n in held {
             if n.kind == PERMISSION { direct.push(n.copy()) }
         }
-        let hit = decide(resolve(s, direct, world, at).permissions, node) else continue
+        let hit = decide(resolve(s, direct, world, at).permissions, node, regex) else continue
         if hit.0 == found.0 {
             source = holder.copy()
             break
@@ -928,11 +1049,44 @@ fn list_tracks(c: mut Call) ! Stop {
 
 const TOO_MUCH: str = "That's too much for a link. Use /lp export <file>, then open the file in the editor."
 
+// Fetch a fresh snapshot per command. Stop at a complete row if settings need the space.
+fn editor_catalog(ctx: GlobalCtx, room: usize) -> List<u8> ! AbiError {
+    var after = String()
+    var namespaces = false
+    var out = List<u8>()
+    var explicit = Set<String>()
+    loop {
+        let page = try registrations(ctx, namespaces, after.copy(), 128)
+        if out.is_empty() {
+            let tag = "\tregistry\t{page.total}".to_bytes()
+            if tag.len() > room { return out }
+            out.extend(tag)
+        }
+        if page.rows.is_empty() { break }
+        for item in page.rows {
+            let kind = if item.is_namespace { "n" } else { "p" }
+            let row = "\t{kind}\t{item.plugin}\t{item.granted_to}\t{item.name}".to_bytes()
+            if out.len() + row.len() > room { return out }
+            out.extend(row)
+            if not item.is_namespace { explicit.insert(item.name.copy()) }
+            after = item.name.copy()
+            namespaces = item.is_namespace
+        }
+    }
+    let seen = match observed_permissions(ctx) { ok(v) => v, err(_) => String() }
+    for key in seen.split("\t") {
+        if key.is_empty() or explicit.contains(key) { continue }
+        let row = "\to\t\t\t{key}".to_bytes()
+        if out.len() + row.len() > room { break }
+        out.extend(row)
+    }
+    return out
+}
+
 fn open_editor(c: mut Call) ! Stop {
     try c.allow("editor")
     let (groups, revision) = try stored_state(c.ctx)
-    var text = "{SESSION}\nserver\t{revision}\t{VERSION}\n".to_bytes()
-    text.extend(groups)
+    var text = groups
     var seen = Set<String>()
     var count: usize = 0
     for online in try c.ctx.server_players() {
@@ -952,7 +1106,15 @@ fn open_editor(c: mut Call) ! Stop {
         try push_user(c.ctx, mut text, id, "")
         count += 1
     }
-    let code = pack(text) else fail Stop.Say(TOO_MUCH)
+    // Old editors ignore extra server fields. Never displace actual settings.
+    var payload_bytes = "{SESSION}\nserver\t{revision}\t{VERSION}".to_bytes()
+    let used = payload_bytes.len() + 1 + text.len()
+    if used < MAX_PACKED {
+        if let ok(rows) = editor_catalog(c.ctx, MAX_PACKED - used) { payload_bytes.extend(rows) }
+    }
+    payload_bytes.push(10)
+    payload_bytes.extend(text)
+    let code = pack(payload_bytes) else fail Stop.Say(TOO_MUCH)
     let url = (try Config.get(c.ctx)).editor_url
     let link = "{url}#{code}"
     var l = Line.new()
@@ -1378,6 +1540,18 @@ fn options(ctx: GlobalCtx, source: Source, w: List<String>, operator: bool) -> L
         return out
     }
     let first = w[0].to_lower_root()
+    if first == "verbose" or first == "bulkupdate" {
+        let rights = try Rights.of(ctx, source, operator)
+        if not (try rights.has(ctx, "luxperms.{first}")) { return [] }
+        if first == "verbose" {
+            if n == 2 { return try user_names(ctx) }
+            if n == 3 { return ["on", "off"] }
+        } else {
+            if n == 2 { return ["users", "groups"] }
+            if n == 4 { return ["true", "false", "unset"] }
+        }
+        return []
+    }
     if first == "deletegroup" and n == 2 { return try group_names(ctx) }
     if first == "deletetrack" and n == 2 { return try track_names(ctx) }
     if first == "track" {
@@ -1414,7 +1588,7 @@ fn options(ctx: GlobalCtx, source: Source, w: List<String>, operator: bool) -> L
         if n == 5 { return if action == "set" or action == "settemp" or action == "check" { common_nodes(w[4]) } else { try set_nodes(ctx, is_user, w[1]) } }
         if n == 6 and (action == "set" or action == "settemp") { return ["true", "false"] }
         if n == 7 and action == "settemp" { return ["1h", "1d", "7d", "30d"] }
-        return worlds
+        return ["world=overworld", "world=the_nether", "world=the_end", "gamemode=survival", "gamemode=creative", "gamemode=adventure", "gamemode=spectator"]
     }
     return if n == 5 and action.ends_with("fix") { ["10", "50", "100"] } else { List<String>() }
 }

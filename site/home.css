@@ -1,12 +1,19 @@
-header { background: #0c4954; }
-header img { display: block; width: 100%; height: clamp(180px, 38vw, 480px); object-fit: cover; object-position: 38% 50%; }
-main, footer { max-width: 1080px; margin: auto; padding: 0 20px; }
-section { margin: 52px 0; }
-h1 { font-size: clamp(32px, 5vw, 50px); max-width: 17em; }
-h2 { font-size: 24px; }
-p { max-width: 62ch; }
-.lead p { font-size: 19px; }
-.row { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 24px; }
-pre { background: #0d1214; color: #6be37c; border-radius: 8px; padding: 20px; overflow-x: auto; font-size: 16px; line-height: 1.7; }
-.three { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 12px 36px; }
-footer { border-top: 1px solid var(--line); padding-block: 16px 32px; color: var(--soft); font-size: 15px; }
+.bar,main,footer{width:min(1136px,92%);margin:auto}
+.bar,.links,.actions,footer{display:flex;align-items:center;gap:22px}
+.bar,footer{justify-content:space-between;padding:22px 0}
+.links a,footer a{text-decoration:none;color:var(--soft);font-weight:600}
+.links a:hover,footer a:hover{color:var(--ink)}
+.hero{display:grid;grid-template-columns:1fr 1.13fr;align-items:center;gap:5%;padding:clamp(40px,7vw,100px) 0}
+.hero img{width:100%;height:auto;border-radius:18px;box-shadow:0 26px 70px -30px #143cd999;outline:1px solid #ffffff23}
+h1{font-size:clamp(42px,4.6vw,68px);letter-spacing:-.052em;line-height:1.04;margin:14px 0 20px}
+.hero p,.guide p,footer{color:var(--soft)}
+.hero p{max-width:45ch;font-size:18px}
+.actions{gap:12px;flex-wrap:wrap;margin-top:28px}
+.actions a{min-height:48px;padding-inline:20px}
+.guide{border-block:1px solid var(--line);padding:42px 0;display:grid;grid-template-columns:repeat(3,1fr);gap:5%}
+.guide b{font:600 13px var(--mono);color:var(--sun)}
+.guide h2{margin-top:12px;font-size:23px}
+.guide p{margin-bottom:0}
+.guide code{color:var(--aqua)}
+footer{font-size:14px;flex-wrap:wrap}
+@media(max-width:840px){.hero,.guide{grid-template-columns:1fr;gap:32px}.hero img{max-width:560px}.links{gap:12px}.links a:first-child{display:none}.hero{padding-top:26px}.bar{gap:8px}.brand{font-size:18px}.links{font-size:14px}}

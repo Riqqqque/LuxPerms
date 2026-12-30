@@ -1,38 +1,39 @@
-Put players in groups, decide what each group may do, and change it in game or in your browser. If you've used LuckPerms, the commands will feel familiar.
+Give a rank to several players, change its permissions once, and everyone in that group gets the update. LuxPerms also supports inheritance, promotion tracks, temporary ranks, prefixes, suffixes and rules limited to a world or game mode.
 
-## What it does
+**Requires Calcite plugin API 1.81 or later for Minecraft Java 26.4.1.** Players need no mods. Back up the world and plugin data first. Run only one permission provider.
 
-- **Groups** inherit from each other by weight, and everyone is in `default`.
-- **Tracks** promote and demote players with one command.
-- **Prefixes** show in chat, the tab list and above players.
-- **Worlds and time**: limit any permission, group or prefix to one world, or let it run out.
-- **Wildcards** such as `minecraft.command.*`, and shorthand such as `homes.{set,delete}`.
-- **A web editor** that needs no account and no open port. Your permissions travel inside the link itself, so keep that link private.
-- **Import** from LuckPerms, with a list of anything that didn't fit.
-- **Works with Calcentials**, down to renaming your old EssentialsX permissions.
+## Install
 
-## Set it up
+Run `/plugin install luxperms` as a level 4 operator. Restart Calcite, then run `/lp info`. Check for `Deciding Permissions: ON` before assigning ranks. See the [installation guide](https://github.com/Riqqqque/LuxPerms/blob/main/docs/install.md) for manual setup, sandbox permissions and backups.
 
-1. Put `luxperms.calcite` in your server's `plugins/` folder.
-2. Add `trusted-plugins=luxperms` to `calcite.properties`. If the setting is already there, add `,luxperms` to it. This runs the native build, which has no sandbox and copes better with a busy server.
-3. Restart the server and run `/lp info`. It should say `Deciding Permissions: ON`.
+## Give two players a rank
 
-Operators can use every `/lp` command straight away. For your first group:
+Replace Alex and Sam with players who have joined your server. These commands let both use the time command, including changing the time.
 
 ```
-/lp creategroup mod
-/lp group mod permission set minecraft.command.kick
-/lp group mod meta setprefix "&a[Mod] "
-/lp user Alex parent add mod
+/lp creategroup builder 10
+/lp group builder meta setprefix "&a[Builder] "
+/lp group builder permission set minecraft.command.time true
+/lp user Alex parent add builder
+/lp user Sam parent add builder
+/lp user Alex permission check minecraft.command.time
 ```
 
-## Good to know
+Remove one member with `/lp user Sam parent remove builder`. Remove the group's permission with `/lp group builder permission unset minecraft.command.time`.
 
-- This is an early version, so back up your world first.
-- Run only one permission plugin at a time.
-- If LuxPerms fails five times within a minute, Calcite turns it off until you restart. Permissions then use their defaults, so your denials don't apply.
-- LuckPerms' regex permissions and server contexts aren't supported. The importer lists what it leaves out.
+## Browse plugin permissions
 
-The [guides on GitHub](https://github.com/Riqqqque/LuxPerms#guides) cover every command, how permissions are decided, and moving from LuckPerms.
+Run `/lp editor` and open the private link. Choose a group or player, click **Browse permissions**, filter by plugin and select **Allow selected** or **Deny selected**. Choose **Save changes** and follow the instructions in game. Keep the link private because it contains your groups and player data.
 
-LuxPerms isn't affiliated with LuckPerms or Calcite.
+[Try the demo](https://riqqqque.github.io/LuxPerms/editor/#demo) or open the [editor guide](https://github.com/Riqqqque/LuxPerms/blob/main/docs/editor.md).
+
+## Guides
+
+- [Ranks, inheritance and temporary access](https://github.com/Riqqqque/LuxPerms/blob/main/docs/ranks.md)
+- [Commands and required permissions](https://github.com/Riqqqque/LuxPerms/blob/main/docs/commands.md)
+- [How allow and deny rules interact](https://github.com/Riqqqque/LuxPerms/blob/main/docs/permissions.md)
+- [Importing from LuckPerms](https://github.com/Riqqqque/LuxPerms/blob/main/docs/luckperms.md)
+- [Calcentials homes, kits and warps](https://github.com/Riqqqque/LuxPerms/blob/main/docs/calcentials.md)
+- [Troubleshooting](https://github.com/Riqqqque/LuxPerms/blob/main/docs/troubleshooting.md) and [issue reports](https://github.com/Riqqqque/LuxPerms/issues)
+
+LuxPerms is independent of Calcite and LuckPerms.

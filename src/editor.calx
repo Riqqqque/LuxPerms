@@ -2,7 +2,7 @@
 // the editor opens, and changes are what it hands back. Exports are changes too.
 module editor
 
-import model.{DEFAULT_GROUP, Group, Node, State, fields_of, inherits, is_short, names_of, node_line, read_node, short_line, slot_of, valid_name, valid_text, PARENT, PERMISSION}
+import model.{DEFAULT_GROUP, Group, Node, State, fields_of, inherits, is_short, names_of, node_line, read_node, short_line, slot_of, valid_name, valid_text, PARENT, PERMISSION, valid_regex}
 import std.bytes.{base64_url}
 import std.zlib.{Format, compress, decompress}
 
@@ -263,6 +263,9 @@ pub fn apply(s: mut State, lines: List<String>, at: mut Cursor, users: mut List<
             at = Cursor { kind: "user", name: f[1].copy(), label: f[2].copy() }
         } else if op == "clear" or op == "add" or op == "offer" or op == "remove" {
             if op == "clear" and f.len() != 1 { fail "Invalid line: {op}" }
+            if (op == "add" or op == "offer") and f.len() > 2 and f[1] == PERMISSION and not valid_regex(f[2].to_lower_root()) {
+                fail "Unsupported r= permission pattern."
+            }
             if at.kind == "group" {
                 if open.name != at.name {
                     // Taken out of `s` until `close`, so that a big group isn't copied.

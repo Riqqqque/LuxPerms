@@ -1,5 +1,6 @@
+import { catalog, matching, names } from "./catalog.js"
 import { NODES as CALCENTIALS } from "./calcentials.js"
-import { changes, duration, emptyState, inherits, newGroup, node, pack, problem, put, read, removeGroup, slot, unpack, validName } from "./format.js"
+import { changes, duration, emptyState, inherits, newGroup, node, pack, problem, put, read, removeGroup, slot, unpack, validName, validPattern } from "./format.js"
 import { importLuckPerms, isLuckPerms } from "./luckperms.js"
 
 /** What the game's chat box holds, and what the Paste Changes box in game does. */
@@ -12,7 +13,7 @@ const MOST = 1500
 const ROWS = 200
 
 const DEMO = `luxperms-session\t1
-server\t0\tdemo
+server\t0\tdemo\tregistry\t6\tp\tveinminer\t0\tveinminer.use\tp\tveinminer\t4\tveinminer.admin\tp\tcalcentials\t0\tcalcentials.home\tp\tcalcentials\t0\tcalcentials.sethome\tp\tcalcentials\t4\tcalcentials.heal\tn\tcalcentials\t5\tcalcentials.warps
 group\tdefault\t0\t
 +homes.use
 +homes.limit.2
@@ -55,6 +56,7 @@ let picked = { type: "group", id: "default" }
 let filter = ""
 let shown = ROWS
 let demo = false
+let extra = []
 
 /** An element with properties, listeners as `onclick`, and children. Text is never read as HTML. */
 function el(tag, props = {}, ...children) {
@@ -88,6 +90,11 @@ function travel(from, to) {
 }
 
 function open(session, title = "") {
+  if (now && !demo && changes(base, now).count && !confirm("Replace this session and discard unsaved changes?")) return
+  extra = []
+  $("search").value = filter = ""
+  $("paste").value = ""
+  shown = ROWS
   base = session
   now = structuredClone(session)
   past = []
@@ -100,6 +107,8 @@ function open(session, title = "") {
 
 function show(editing) {
   $("start").hidden = editing
+  document.querySelector(".tools").hidden = !editing
+  $("state").hidden = !editing
   $("editor").hidden = !editing
   $("back").hidden = !now
   $("problem").textContent = ""
@@ -154,6 +163,7 @@ function render() {
   $("undo").disabled = !past.length
   $("redo").disabled = !future.length
   $("save").disabled = !n
+  $("save").textContent = n ? `Save changes (${n})` : "Save changes"
   $("state").textContent = !now ? "" : (demo ? "Demo. " : "") + (n ? `${n} unsaved ${n === 1 ? "change" : "changes"}` : "No changes")
   if (!now || $("editor").hidden) return
   if (!current()) picked = { type: "group", id: "default" }
@@ -174,12 +184,13 @@ function pick(type, id) {
   shown = ROWS
   render()
   $("view").scrollTop = 0
+  if (matchMedia("(max-width: 950px)").matches) $("view").scrollIntoView()
 }
 
 function renderList() {
   const words = $("search").value.trim().toLowerCase()
   const part = (title, type, items, add) => [
-    el("h2", {}, title, el("button", { type: "button", onclick: add, "aria-label": `Add to ${title.toLowerCase()}` }, "Add")),
+    el("h2", {}, `${title} · ${items.length}`, el("button", { type: "button", onclick: add, "aria-label": `Add to ${title.toLowerCase()}` }, "+ Add")),
     el("ul", {}, items.filter(([id, name]) => `${id} ${name}`.toLowerCase().includes(words)).slice(0, 300).map(([id, name, note]) => {
       const b = el("button", { type: "button", onclick: () => pick(type, id) }, el("span", {}, name || id), el("small", {}, note))
       if (picked.type === type && picked.id === id) b.setAttribute("aria-current", "true")
@@ -221,8 +232,8 @@ function holderView(h) {
   const removable = isGroup ? h.name !== "default" : true
   return [
     el("div", { className: "head" },
-      el("h1", {}, title, (!isGroup || h.display) && el("small", {}, isGroup ? h.name : h.uuid)),
-      removable && el("button", { type: "button", className: "danger", onclick: () => edit(s => (isGroup ? removeGroup(s, h.name) : (at(s).nodes = []))) }, isGroup ? "Delete Group" : "Clear User")),
+      el("h1", {}, el("span", {className:"eyebrow"}, isGroup ? "Group" : "Player"), title, (!isGroup || h.display) && el("small", {}, isGroup ? h.name : h.uuid)),
+      removable && el("button", { type: "button", className: "danger", onclick: () => dialog(isGroup ? "Delete this group?" : "Clear this player?", [el("p", {}, isGroup ? `Remove ${title} from all groups, players and tracks?` : `Remove all direct settings from ${title}?`)], [["Cancel", null], [isGroup ? "Delete group" : "Clear player", () => edit(s => (isGroup ? removeGroup(s, h.name) : (at(s).nodes = [])))]]) }, isGroup ? "Delete Group" : "Clear User")),
     el("div", { className: "fields" },
       isGroup && field("weight", "Weight", h.weight, v => edit(s => (at(s).weight = Math.trunc(Number(v)) || 0)), { type: "number" }),
       isGroup && field("display", "Display Name", h.display, v => edit(s => (at(s).display = v.trim().slice(0, 100)))),
@@ -271,7 +282,9 @@ function preview(text) {
 }
 
 function accept(n) {
-  const wrong = problem(n)
+  const wrong = n.kind === "permission" && !validPattern(n.key)
+    ? "Use an r= pattern up to 64 bytes with literals, dot, *, + or ?. Enable regex_permissions on the server."
+    : problem(n)
   if (wrong) toast(wrong)
   return !wrong
 }
@@ -298,12 +311,108 @@ function drop(holder, n) {
 
 const when = expiry => new Date(expiry * 1000).toLocaleString([], { dateStyle: "medium", timeStyle: "short" })
 
+function browse(at, initial) {
+  const selected = new Set()
+  const existing = new Map(at(now).nodes.filter(n => n.kind === "permission" && !n.world && !n.expiry)
+    .map(n => [n.key, n.value === "true" ? "Allowed" : "Denied"]))
+  const query = el("input", { type: "search", placeholder: "Search permissions", "aria-label": "Search permissions", value: initial })
+  const registry = now.catalog?.nodes ? now.catalog : null
+  const plugin = el("select", { "aria-label": registry ? "Registered by plugin" : "Plugin namespace" })
+  const namespaces = el("details", { className: "namespaces" })
+  const defaults = ["everyone", "OP 1+", "OP 2+", "OP 3+", "OP 4", "nobody", "non-operators"]
+  const declaration = row => row.plugin + " · Default " + (defaults[row.defaultValue] ?? "unknown")
+  const serverOnly = el("input", { type: "checkbox" })
+  const results = el("div", { className: "results" })
+  const status = el("p", { role: "status", className: "summary" })
+  const paste = el("textarea", { rows: 3, placeholder: "example.use\nexample.build", "aria-label": "Plugin permission list" })
+  const error = el("p", { role: "alert", className: "problem" })
+  const more = el("details", {}, el("summary", {}, "Paste a plugin’s permission list"),
+    paste, error, el("button", { type: "button", onclick: () => {
+      try {
+        const keys = names(paste.value)
+        if (!keys.length) throw new Error("Enter at least one permission.")
+        extra = names([...new Set([...extra, ...keys])].join("\n"))
+        paste.value = error.textContent = query.value = ""
+        more.open = false
+        refresh()
+        query.focus()
+      } catch (err) { error.textContent = err.message }
+    } }, "Add suggestions"))
+  let entries, limit, count
+  function update() {
+    status.textContent = count + " matching · " + selected.size + " selected"
+    for (const button of $("dialogButtons").querySelectorAll("button[data-apply]")) button.disabled = !selected.size
+  }
+  function list(reset = true) {
+    if (reset) { limit = 80; results.scrollTop = 0 }
+    const visible = serverOnly.checked ? entries.filter(row => row.source === "Registered" || row.source === now.catalog.source) : entries
+    const rows = matching(visible, query.value, plugin.value)
+    const spaces = matching(registry?.namespaces ?? [], query.value, plugin.value)
+    namespaces.hidden = !spaces.length
+    namespaces.replaceChildren(el("summary", {}, "Namespaces · " + spaces.length),
+      el("p", {}, "These describe defaults for child permissions. Select individual permissions above."),
+      ...spaces.map(row => el("div", {}, el("code", {}, row.key), el("small", {}, declaration(row)))))
+    count = rows.length
+    results.replaceChildren(...rows.slice(0, limit).map(row => {
+      const {key, source} = row
+      const check = el("input", { type: "checkbox", checked: selected.has(key), onchange: () => {
+        if (check.checked) selected.add(key)
+        else selected.delete(key)
+        update()
+      } })
+      return el("label", {}, check, el("code", {}, key),
+        el("small", {}, [existing.get(key), key.includes("*") && "Wildcard", row.defaultValue === undefined ? source : declaration(row)].filter(Boolean).join(" · ")))
+    }))
+    if (!count) results.append(el("p", { className: "empty" }, "No matching permissions. Try another filter or paste a list."))
+    if (count > limit) results.append(el("button", { type: "button", onclick: () => { limit += 80; list(false) } }, "Show more"))
+    update()
+  }
+  function refresh() {
+    entries = catalog(now, builtins, extra)
+    const groups = [...new Set([...entries, ...(registry?.namespaces ?? [])].map(row => row.plugin).filter(Boolean))].sort()
+    $("nodes").replaceChildren(...entries.map(({key}) => el("option", { value: key })))
+    plugin.replaceChildren(el("option", { value: "" }, registry ? "All plugins" : "All namespaces"), ...groups.map(key => el("option", { value: key }, key)))
+    list()
+  }
+  function apply(value) {
+    const nodes = [...selected].map(key => node("permission", key, value))
+    if (!nodes.length || !nodes.every(accept)) return false
+    filter = ""
+    edit(s => nodes.forEach(n => put(at(s).nodes, n)))
+  }
+  query.oninput = plugin.onchange = serverOnly.onchange = () => list()
+  dialog("Browse permissions", [
+    el("p", {}, registry ? (demo ? "Sample registry. " : "") + "Filter by the plugin that registered a permission. Defaults describe the plugin’s rules before overrides." :
+      demo ? "Sample permissions from the demo. Reference entries are examples." :
+      "Seen on server means a plugin checked this permission. Reference entries are examples and may not be installed."),
+    el("div", { className: "filters" }, query, plugin),
+    registry && registry.received < registry.total && el("p", { className: "problem" },
+      "This session includes " + registry.received + " of " + registry.total + " registrations. You can still type a missing permission."),
+    registry || now.catalog?.keys.length
+      ? el("label", { className: "server-only" }, serverOnly, demo ? "Only sample plugin permissions" : "Only permissions reported by this server")
+      : el("p", {}, "No plugin checks in this session. Try a plugin command, then run /lp editor again."),
+    more, status, results, namespaces,
+    el("p", {className:"scope"}, "Selections apply in all worlds without expiry. Existing global values will be replaced.")
+  ], [["Allow selected", () => apply("true")], ["Deny selected", () => apply("false")], ["Cancel", null]])
+  $("dialog").classList.add("catalog")
+  const [allow, deny] = $("dialogButtons").children
+  allow.className = "main"
+  deny.className = "danger"
+  allow.dataset.apply = deny.dataset.apply = ""
+  refresh()
+  query.focus()
+}
+
+
+
 function permissions(h, at) {
   const all = h.nodes.filter(n => n.kind === "permission").sort((a, b) => a.key.localeCompare(b.key) || a.world.localeCompare(b.world))
   const found = all.filter(n => n.key.includes(filter.toLowerCase()))
   const input = el("input", { id: "add", placeholder: "Add a permission, or paste a list", "aria-label": "Permission", autocomplete: "off", spellcheck: false })
   input.setAttribute("list", "nodes")
-  const value = el("select", { id: "addValue", "aria-label": "Value" }, el("option", {}, "true"), el("option", {}, "false"))
+  const options = catalog(now, builtins, extra)
+  const suggestions = el("datalist", {id:"nodes"}, options.map(({key}) => el("option", {value:key})))
+  const value = el("select", { id: "addValue", "aria-label": "Value" }, el("option", {value:"true"}, "Allow"), el("option", {value:"false"}, "Deny"))
   const add = text => {
     const made = text.split(/[\s,]+(?![^{]*})/).filter(Boolean).map(w => node("permission", w.replace(/^[+-]/, "").toLowerCase(), w[0] === "-" ? "false" : w[0] === "+" ? "true" : value.value))
     if (made.length && made.every(accept)) {
@@ -315,9 +424,9 @@ function permissions(h, at) {
     const text = e.clipboardData.getData("text")
     if (!/\s/.test(text.trim())) return
     e.preventDefault()
-    add(text)
+    input.setRangeText(text.replace(/\s+/g, " "), input.selectionStart, input.selectionEnd, "end")
   }
-  const form = el("form", { className: "add", onsubmit: e => { e.preventDefault(); add(input.value) } }, input, value, el("button", {}, "Add"))
+  const form = el("form", { className: "add", onsubmit: e => { e.preventDefault(); add(input.value) } }, input, value, el("button", {className:"main"}, "Add"))
   const search = el("input", { id: "filter", type: "search", className: "filter", placeholder: "Filter", "aria-label": "Filter permissions", value: filter, oninput: () => {
     filter = search.value
     shown = ROWS
@@ -326,9 +435,11 @@ function permissions(h, at) {
     $("filter").setSelectionRange(caret, caret)
   } })
   return el("div", { className: "block" },
-    el("div", { className: "between" }, el("h2", {}, `Permissions (${all.length})`), all.length > 8 && search), form,
+    el("div", { className: "between" }, el("h2", {}, `Permissions · ${all.length}`),
+      el("button", {type:"button", className:"browse", id:"browse", onclick: () => browse(at, input.value)}, "Browse permissions ↗")),
+    suggestions, form, (all.length > 8 || filter) && search,
     el("div", { className: "nodes" },
-      all.length > 0 && el("div", { className: "line names" }, el("span", {}, "Permission"), el("span", {}, "Value"), el("span", {}, "World"), el("span", {}, "Expires"), el("span")),
+      all.length > 0 && el("div", { className: "line names" }, el("span", {}, "Permission"), el("span", {}, "Value"), el("span", {}, "World / Mode"), el("span", {}, "Expires"), el("span")),
       found.slice(0, shown).map((n, i) => line(n, at, i)),
       !found.length && el("p", { className: "empty" }, all.length ? "Nothing matches that filter." : "No permissions yet. Add one above.")),
     found.length > shown && el("button", { type: "button", onclick: () => { shown += 500; renderView() } }, `Show ${found.length - shown} More`))
@@ -340,7 +451,7 @@ function line(n, at, i) {
     if (!accept(made)) return renderView()
     edit(s => { drop(at(s), n); put(at(s).nodes, made) })
   }
-  const world = el("input", { id: `world${i}`, value: n.world, placeholder: "All", "aria-label": `World for ${n.key}`, onchange: () => swap({ world: world.value.trim().toLowerCase().replace(/^minecraft:/, "") }) })
+  const world = el("input", { id: `world${i}`, value: n.world, placeholder: "All", title: "World, @creative, or both (overworld@creative). Blank means all.", "aria-label": `World and game mode for ${n.key}`, onchange: () => swap({ world: world.value.trim().toLowerCase().replace(/^minecraft:/, "") }) })
   world.setAttribute("list", "worlds")
   const time = el("input", { id: `time${i}`, value: n.expiry ? when(n.expiry) : "", placeholder: "Never", title: "A length of time such as 7d or 1d12h. Empty is never.", "aria-label": `Expiry for ${n.key}`, onfocus: () => time.select(), onchange: () => {
     const seconds = duration(time.value)
@@ -351,7 +462,7 @@ function line(n, at, i) {
     swap({ expiry: seconds ? Math.floor(Date.now() / 1000) + seconds : 0 })
   } })
   return el("div", { className: "line" }, el("code", {}, n.key),
-    el("button", { type: "button", id: `value${i}`, className: `toggle ${n.value}`, "aria-label": `${n.key} is ${n.value}. Switch it.`, onclick: () => swap({ value: n.value === "true" ? "false" : "true" }) }, n.value),
+    el("button", { type: "button", id: `value${i}`, className: `toggle ${n.value}`, "aria-label": `${n.key} is ${n.value}. Switch it.`, onclick: () => swap({ value: n.value === "true" ? "false" : "true" }) }, n.value === "true" ? "Allow" : "Deny"),
     world, time, el("button", { type: "button", className: "drop", "aria-label": `Remove ${n.key}`, onclick: () => edit(s => drop(at(s), n)) }, "×"))
 }
 
@@ -392,6 +503,8 @@ function trackView(t) {
 /** Buttons are `[label, action, main]`. An action that gives false keeps the dialog open. */
 function dialog(title, body, buttons) {
   const d = $("dialog")
+  d.querySelector("form").onsubmit = e => e.preventDefault()
+  d.classList.remove("catalog")
   $("dialogTitle").textContent = title
   $("dialogBody").replaceChildren(...body.filter(Boolean))
   $("dialogButtons").replaceChildren(...buttons.map(([label, action, isMain]) => el("button", { type: isMain ? "submit" : "button", className: isMain ? "main" : "", onclick: async e => {
@@ -494,7 +607,7 @@ async function save() {
 
 // --- start ---------------------------------------------------------------------------------------
 
-$("nodes").append(...["*", "minecraft.command.*", ...COMMANDS.map(c => `minecraft.command.${c}`), "luxperms.*", ...["use", "info", "editor", "applyedits", "import", "export", "log", "search", "user.*", "group.*", "track.*", "user.parent.*", "user.permission.*"].map(n => `luxperms.${n}`), "calcentials.*", ...CALCENTIALS.map(n => `calcentials.${n}`)].map(value => el("option", { value })))
+const builtins = ["*", "minecraft.command.*", ...COMMANDS.map(c => `minecraft.command.${c}`), "luxperms.*", ...["use", "info", "verbose", "bulkupdate", "editor", "applyedits", "import", "export", "log", "search", "user.*", "group.*", "track.*", "user.parent.*", "user.permission.*"].map(n => `luxperms.${n}`), "calcentials.*", ...CALCENTIALS.map(n => `calcentials.${n}`)]
 $("search").oninput = renderList
 $("undo").onclick = () => travel(past, future)
 $("redo").onclick = () => travel(future, past)

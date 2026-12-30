@@ -1,12 +1,14 @@
 id = "luxperms"
 name = "LuxPerms"
 version = "0.2.0"
-api_version = "1.6"
+api_version = "1.81"
+protocol = [779]
 capabilities = ["events", "commands", "persistence", "files", "virtual", "messaging", "providers"]
 
 [directory]
-summary = "Groups, tracks, prefixes and per-world permissions, with a web editor and an importer for LuckPerms exports"
+summary = "Manage ranks, permissions, prefixes and suffixes in game or in a web editor. Browse permissions by plugin and import LuckPerms exports. Requires Calcite API 1.81 or newer."
 category = "admin"
+notes = "Adds registered permission discovery, suffixes and game mode rules. Requires Calcite plugin API 1.81 or newer."
 tags = ["permissions", "groups", "ranks", "prefixes", "luckperms"]
 homepage = "https://riqqqque.github.io/LuxPerms/"
 source = "https://github.com/Riqqqque/LuxPerms"
@@ -16,6 +18,8 @@ description_file = "assets/description.md"
 commands = [
     "/lp help",
     "/lp info",
+    "/lp verbose <player> on",
+    "/lp bulkupdate groups <node> false",
     "/lp editor",
     "/lp creategroup <name> [weight]",
     "/lp group <name> permission set <node> [true|false]",

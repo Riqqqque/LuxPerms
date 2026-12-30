@@ -16,6 +16,7 @@ import zlib
 
 from client import Client, offline_uuid
 from server import ROOT, Server
+from suffix import suffix
 
 ADMIN, PLAYER, OTHER = "LuxAdmin", "LuxPlayer", "LuxOther"
 
@@ -97,6 +98,52 @@ def permissions(args):
         healthy(s)
 
 
+def management(args):
+    """Exercise the permission provider through real commands, including a config reload."""
+    server = Server(args.server, args.plugin, ops=[ADMIN])
+    config = server.work / "plugins/luxperms/config.toml"
+    config.parent.mkdir(exist_ok=True)
+    caps = server.work / "plugins/capabilities.toml"
+    with caps.open("a", encoding="utf8") as stream:
+        stream.write("fault-limit = 0\n")
+    with server as s:
+        a, p = Client(s.port, ADMIN).join(), Client(s.port, PLAYER).join()
+        node = "minecraft.command.gamemode"
+        a.run(f"lp verbose {PLAYER} on", "ON")
+        a.run(f"lp user {PLAYER} permission set {node} true gamemode=survival", "Set")
+        p.settle(1)
+        p.run("gamemode adventure", "commands.gamemode")
+        p.settle(1)
+        check("command.unknown.command" in " ".join(p.run("gamemode survival")), "mode grant ends in adventure")
+        s.expect(f"Verbose {PLAYER} {node}")
+        a.run(f"lp verbose {PLAYER} off", "OFF")
+        a.run(f"lp user {PLAYER} permission unset {node} gamemode=survival", "Removed")
+        a.run(f"gamemode survival {PLAYER}", "commands.gamemode")
+        a.run(f"lp group default permission set {node}", "Set")
+        a.run(f"lp bulkupdate groups {node} false", "1 groups")
+        check(can_use(p), "bulk preview leaves permissions alone")
+        a.run(f"lp bulkupdate groups {node} false confirm", "Updated 1 groups")
+        check(not can_use(p), "bulk confirmation updates online members")
+        a.run(f"lp bulkupdate groups {node} unset confirm", "Updated 1 groups")
+        a.run(f"lp user {PLAYER} permission set {node}", "Set")
+        a.run(f"lp bulkupdate users {node} unset confirm", "Updated 1 users")
+        check(not can_use(p), "bulk removal restores defaults")
+        pattern = r"r=^minecraft\.command\.gamemode.*$"
+        command = f"lp group default permission set {pattern}"
+        a.run(command, "Enable regex_permissions")
+        config.write_text("regex_permissions = true\n", "utf8")
+        s.console("plugin reload luxperms")
+        a.settle(1)
+        a.run(command, "Set")
+        check(can_use(p), "opt-in pattern applies to vanilla checks")
+        a.run(f"lp user {PLAYER} permission set {node} false", "Set")
+        check(not can_use(p), "exact denial overrides pattern")
+        a.run("lp group default permission set r=(bad)", "unsupported")
+        healthy(s)
+        p.close()
+        a.close()
+
+
 def staff(args):
     """Who may use /lp, tracks, prefixes and tab completion."""
     with Server(args.server, args.plugin, ops=[ADMIN]) as s:
@@ -107,7 +154,7 @@ def staff(args):
         blocked = ["lp editor", "lp applyedits x", "lp creategroup x", "lp deletegroup default", f"lp user {PLAYER} info",
                    f"lp user {PLAYER} permission set * true", f"lp user {PLAYER} parent add default", f"lp user {PLAYER} clear",
                    f"lp user {PLAYER} clone {ADMIN}", "lp group default permission info", "lp group default setweight 5", "lp log",
-                   "lp search x", "lp import x", "lp export x", "lp listgroups", "lp listtracks", "lp createtrack t"]
+                   "lp verbose LuxAdmin on", "lp bulkupdate groups x true confirm", "lp search x", "lp import x", "lp export x", "lp listgroups", "lp listtracks", "lp createtrack t"]
         for command in blocked:
             check("need luxperms." in " ".join(p.run(command, "need luxperms.")), "refused: /" + command)
         check(p.complete("lp ") == ["group", "help", "track", "user"], "tab hides what they can't use", p.suggestions)
@@ -378,8 +425,30 @@ def calcentials(args):
         a.run("setwarp hub", "Warp hub set")
         p.run("warp hub", "can't use the hub warp")
         p.run("kit starter", "can't use the starter kit")
-        a.run("lp creategroup vip 10", "Created")
-        for name in ("heal", "kits.starter", "warps.hub", "sethome.unlimited", "helpop.receive"):
+        a.run("lp editor", "Web Editor")
+        events = [event for row in a.messages for _, _, event in row if event]
+        packed = next((e["value"] for e in events if e["action"] == "copy_to_clipboard"), None)
+        if not packed:
+            packed = next(e["url"].split("#")[1] for e in events if e["action"] == "open_url")
+        session = zlib.decompress(base64.urlsafe_b64decode(packed + "=" * (-len(packed) % 4))).decode()
+        header = session.splitlines()[1].split("\t")
+        assert header[3] == "registry" and len(header[5:]) % 4 == 0
+        rows = [tuple(header[i:i + 4]) for i in range(5, len(header), 4)]
+        registered = [r for r in rows if r[0] != "o"]
+        check(len(registered) == int(header[4]) and len(set(registered)) == len(registered),
+              "the session contains every registration exactly once")
+        check(("p", "calcentials", "2", "calcentials.home.others") in registered and
+              ("n", "luxperms", "4", "luxperms") in registered, "owners and declared defaults survive separately from namespaces")
+        nodes = [key for kind, owner, default, key in rows if kind != "n"]
+        check({"calcentials.heal", "calcentials.kits.starter", "calcentials.warps.hub"} <= set(nodes),
+              "registered and dynamic permissions are available before granting them")
+        check(len(nodes) == len(set(nodes)) and all(ADMIN not in n and PLAYER not in n for n in nodes),
+              "the editor deduplicates plugin checks without player details")
+        p.run("heal", unknown)
+        web = subprocess.run(["node", str(Path(__file__).parent / "registry.mjs")], input=packed,
+                             capture_output=True, text=True, check=True).stdout
+        a.run("lp applyedits " + web, "Applied")
+        for name in ("kits.starter", "warps.hub", "sethome.unlimited", "helpop.receive"):
             a.run(f"lp group vip permission set calcentials.{name}", "Set")
         a.run("lp group vip permission set calcentials.getpos false", "Set")
         a.run('lp group vip meta setprefix "&c[VIP] "', "Set prefix")
@@ -396,9 +465,11 @@ def calcentials(args):
         p.run("sethome two", "Home two set")
         check(True, "a permission lifts the limit on homes")
         o = Client(s.port, OTHER).join()
-        o.settle(1)
-        o.run("helpop please help", "")
-        p.settle()
+        o.settle(3)
+        why = " ".join(a.run(f"lp user {PLAYER} permission check calcentials.helpop.receive", "Set On"))
+        check("vip" in why and "true" in why.lower(), "the staff message permission comes from vip", why)
+        o.run("helpop please help", "Sent to the staff")
+        p.wait(lambda: any("please help" in line for line in p.chat), 5, "staff message")
         check(any("please help" in line for line in p.chat), "staff permissions work for messages")
         seen = len(o.info)
         p.run("afk", "now AFK")
@@ -418,7 +489,7 @@ def calcentials(args):
         healthy(s)
 
 
-SUITES = {f.__name__: f for f in (permissions, staff, saved, editor, ungranted, load, luckperms, calcentials)}
+SUITES = {f.__name__: f for f in (permissions, management, staff, suffix, saved, editor, ungranted, load, luckperms, calcentials)}
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
