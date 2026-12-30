@@ -11,7 +11,8 @@ import editor.{CHANGES, Cursor, Editing, MAX_PACKED, MAX_TEXT, NOT_CHANGES, User
 import luckperms.{CALCENTIALS, Reader, is_export, read_more, trim, unpack_more}
 import model.{DEFAULT_GROUP, Group, META, Node, PARENT, PERMISSION, PREFIX, SUFFIX, State, Step, User, decide, drop_node, fields_of, inherits, is_short, needs_default, node_line, primary_group, put_node, read_duration, read_node, resolve, show_duration, step, valid_name, valid_permission, valid_text, with_default, world_key, valid_world, valid_mode, valid_regex}
 import std.nbt.{Tag}
-import store.{Config, HEADER, History, entry_name, entry_of, decide_in, index_head, index_lines, index_record, line_from, members_in, rules_of, load_state, load_user, note, now, observed_permissions, read_uuid, refresh_all, save_state, save_users, stored_state, stored_user, text_record, uuid_text, write_state}
+import lookup.{decide_in}
+import store.{Trace, set_tracing, Config, HEADER, History, entry_name, entry_of, index_head, index_lines, index_record, line_from, members_in, rules_of, load_state, load_user, note, now, observed_permissions, read_uuid, refresh_all, save_state, save_users, stored_state, stored_user, text_record, uuid_text, write_state}
 
 pub const BASE: str = "luxperms.use"
 pub const OPERATOR: str = "luxperms.operator"
@@ -20,7 +21,7 @@ pub const OPERATOR: str = "luxperms.operator"
 pub fn words() -> List<String> {
     return ["help", "verbose", "bulkupdate", "info", "editor", "applyedits", "user", "group", "track", "creategroup", "deletegroup", "listgroups", "createtrack", "deletetrack", "listtracks", "search", "log", "import", "export"]
 }
-const VERSION: str = "0.2.1"
+const VERSION: str = "0.2.2"
 const PAGE: usize = 12
 const EDITOR_USERS: usize = 100
 
@@ -233,13 +234,6 @@ fn help(c: mut Call) {
     }
 }
 
-/// A short diagnostic window for one online player. Sessions end on disconnect.
-@session(per: Owner.Player)
-pub struct Trace {
-    pub name: String = ""
-    pub until: i64 = 0
-}
-
 fn verbose(c: mut Call) ! Stop {
     try c.allow("verbose")
     let name = try c.need(1, "verbose <player> <on|off>")
@@ -249,6 +243,7 @@ fn verbose(c: mut Call) ! Stop {
     let end = if mode == "on" { (try now(c.ctx)) + 60 } else { 0 }
     let trace = Trace { name: try c.ctx.player_name(p), until: end }
     try trace.put(c.ctx, p)
+    try set_tracing(c.ctx, p, end != 0)
     var l = Line.new()
     l.field("Player", try c.ctx.player_name(p))
     l.flag("Verbose", mode == "on")

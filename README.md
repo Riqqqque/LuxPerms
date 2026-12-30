@@ -6,7 +6,7 @@
 
 Permissions for [Calcite](https://github.com/ellipog/calcite) servers. Put players in groups, decide what each group may do, and change it in game or in your browser. If you've used LuckPerms, the commands will feel familiar.
 
-**Minecraft Java 26.4.1** · **Calcite API 1.81 (7a60eef115)** · **LuxPerms 0.2.1** · **Players need nothing installed**
+**Minecraft Java 26.4.1** · **Calcite API 1.81 (7a60eef115)** · **LuxPerms 0.2.2** · **Players need nothing installed**
 
 [Try the editor](https://riqqqque.github.io/LuxPerms/editor/#demo) · [Install](#install) · [Commands](docs/commands.md) · [Moving from LuckPerms](docs/luckperms.md) · [Contribute](CONTRIBUTING.md)
 

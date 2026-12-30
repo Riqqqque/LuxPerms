@@ -1,4 +1,6 @@
 // Checks the permission rules without a server. tools/build.py runs it from src/.
+import lookup.{rules, decide_in}
+import std.bytes
 import model.{DEFAULT_GROUP, Group, META, Node, PARENT, PERMISSION, PREFIX, State, Step, closeness, decide, drop_node, expand, inherits, primary_group, prune, put_node, read_duration, read_node, read_state, resolve, show_duration, state_text, step, with_default, fields_of, node_line, worlds_in, world_key, valid_regex, regex_match}
 
 fn check(passed: bool, what: String) {
@@ -118,5 +120,25 @@ fn main() {
     check(answer(s, split, "minecraft.command.gamemode.creative") == "true", "a part can be given back")
     check(answer(s, split, "minecraft.command.gamemodes") == "true", "a longer name isn't a part")
     check(answer(s, [perm("a.b")], "a.b.c") == "unset", "other permissions don't cover their parts")
+    var entries: List<(String, bool)> = [("minecraft.command.*", true), ("minecraft.command.gamemode", false), ("minecraft.command.gamemode.creative", true), ("staff.*", false)]
+    for i in 0..100 { entries.push(("plugin{i}.use", i % 2 == 0)) }
+    for pass in 0..3 {
+        if pass == 1 { entries.push(("*", true)) }
+        if pass == 2 { entries.push(("r=other.*", false)) }
+        let encoded = rules(entries, pass == 2)
+        var record: List<u8> = [10, 7, 0, 1, 119]
+        bytes.put_u32_be(mut record, u32.wrap(encoded.len()))
+        record.extend(encoded)
+        record.push(0)
+        var queries: List<String> = ["minecraft.command.gamemode.creative", "minecraft.command.gamemode.other", "minecraft.command.tp", "staff.test", "other.test", "unknown"]
+        for i in 0..100 {
+            queries.push("plugin{i}.use")
+            queries.push("plugin{i}.other")
+        }
+        for query in queries {
+            let expected: u8 = match decide(entries, query, pass == 2) { some((_, v)) => if v { 1 } else { 0 }, none => 2 }
+            check(decide_in(record, [], query.to_bytes()) == expected, query)
+        }
+    }
     print("model ok")
 }

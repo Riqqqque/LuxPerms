@@ -24,7 +24,7 @@ ROOT = Path(__file__).resolve().parents[1]
 CALCITE = "7a60eef115d2131e6db4aaecd99d0d08d30171bd"
 SDK_TREE = "01a1c8995d6b8c2329ed69d28ba80908dab2993e"
 SDK = ROOT / "sdk" / SDK_TREE
-MODULES = ("luxperms", "model", "editor", "luckperms", "chat", "store", "commands", "service")
+MODULES = ("luxperms", "model", "editor", "luckperms", "chat", "lookup", "store", "commands", "service")
 TESTS = ("model_test", "editor_test", "luckperms_test")
 
 

@@ -6,7 +6,8 @@ import calcite.{AbiError, World, DATA_OWNER_GLOBAL, DATA_OWNER_PLAYER, GlobalCtx
 import calcite.attrs.{Owner, config, save, session, task}
 import calcite.kit.{TaskOn, cancel_task}
 import chat.{markup}
-import model.{COMMANDS, DEFAULT_GROUP, Group, Node, State, User, fields_of, names_of, next_expiry, push_node, parents_of, primary_group, stored_node, read_state, resolve, state_text, with_default, worlds_in, world_key, regex_match}
+import lookup.{rules, decide_in, has_worlds, same, starts}
+import model.{DEFAULT_GROUP, Group, Node, State, User, fields_of, names_of, next_expiry, push_node, parents_of, primary_group, stored_node, read_state, resolve, state_text, with_default, worlds_in, world_key}
 import std.bytes
 
 @config
@@ -65,6 +66,26 @@ pub struct IndexEntry {
     pub name: String
     pub groups: List<String>
     pub expiry: i64
+}
+
+/// A short diagnostic window for one online player. Sessions end on disconnect.
+@session(per: Owner.Player)
+pub struct Trace {
+    pub name: String = ""
+    pub until: i64 = 0
+}
+
+// Calcite polls every vanilla command path even while players are idle.
+// A short session record avoids pulling unrelated rules across the Wasm boundary.
+// The empty compound means to use the full record for context or pattern matching.
+const VANILLA: str = "VanillaRules"
+
+pub fn set_tracing(ctx: GlobalCtx, p: Player, enabled: bool) ! AbiError {
+    var data = try ctx.data_read(DATA_OWNER_PLAYER, p.raw, LIFETIME_SESSION, VANILLA)
+    if data.len() < 10 { return }
+    // Mark the byte-array field 'v' during verbose mode, 'w' otherwise.
+    data[4] = if enabled { 118 } else { 119 }
+    try ctx.data_write(DATA_OWNER_PLAYER, p.raw, LIFETIME_SESSION, VANILLA, data)
 }
 
 const RESOLVED: str = "Resolved"
@@ -165,7 +186,7 @@ fn put_bytes(out: mut List<u8>, name: String, data: List<u8>) {
     out.extend(data)
 }
 
-// Calcite sends checks to the provider, but cannot enumerate registered nodes.
+// Keep dynamic checks that may not appear in the registration list.
 // Keep just the names in a bounded host session record shared across instances.
 const OBSERVED: str = "Observed"
 const MAX_OBSERVED: usize = 3072
@@ -176,19 +197,39 @@ fn observed_text(record: List<u8>) -> String {
 }
 
 pub fn observe_permission(ctx: RegionCtx, key: List<u8>) ! AbiError {
-    if key.len() > 96 or starts(key, "minecraft.".to_bytes()) or starts(key, "luxperms.".to_bytes()) { return }
-    let node = String.from_utf8(key.copy()) else return
-    // Accept simple plugin paths. Skip wildcards, free text and UUID segments.
-    if not node.contains(".") { return }
-    for part in node.split(".") {
-        if part.is_empty() or part.len() > 31 { return }
-        for c in part.runes() {
-            if not ((c >= 'a' and c <= 'z') or (c >= '0' and c <= '9') or c == '_' or c == '-') { return }
+    if key.len() > 96 or starts(key, "luxperms.".to_bytes()) { return }
+    // The caller already excludes vanilla. Only keep simple ASCII paths.
+    var segment: usize = 0
+    var dotted = false
+    for c in key {
+        if c == 46 {
+            if segment == 0 { return }
+            dotted = true
+            segment = 0
+        } else {
+            if not ((c >= 97 and c <= 122) or (c >= 48 and c <= 57) or c == 95 or c == 45) { return }
+            segment += 1
+            if segment > 31 { return }
         }
     }
-    let nodes = observed_text(try ctx.data_read(DATA_OWNER_GLOBAL, 0, LIFETIME_SESSION, OBSERVED))
-    if nodes.len() + node.len() + 1 > MAX_OBSERVED or "{nodes}\t".contains("\t{node}\t") { return }
-    try ctx.data_write(DATA_OWNER_GLOBAL, 0, LIFETIME_SESSION, OBSERVED, text_record("{nodes}\t{node}".to_bytes()))
+    if not dotted or segment == 0 { return }
+    let record = try ctx.data_read(DATA_OWNER_GLOBAL, 0, LIFETIME_SESSION, OBSERVED)
+    var nodes = List<u8>()
+    if record.len() > HEADER + 1 {
+        let end = record.len() - 1
+        if end - HEADER + key.len() + 1 > MAX_OBSERVED { return }
+        // Check the tab boundaries in place without decoding or copying the list.
+        var i = HEADER
+        while i + key.len() < end {
+            let next = i + 1 + key.len()
+            if record[i] == 9 and (next == end or record[next] == 9) and same(record, i + 1, key, key.len()) { return }
+            i += 1
+        }
+        nodes = record[HEADER..end].copy()
+    }
+    nodes.push(9)
+    nodes.extend(key)
+    try ctx.data_write(DATA_OWNER_GLOBAL, 0, LIFETIME_SESSION, OBSERVED, text_record(nodes))
 }
 
 pub fn observed_permissions(ctx: GlobalCtx) -> String ! AbiError {
@@ -405,7 +446,7 @@ pub fn note(ctx: GlobalCtx, who: String, what: String) ! AbiError {
 
 /// Works out what a player has and keeps it for `answer`. Runs in the global instance for changes
 /// and in the player's region as they join.
-fn build(s: State, nodes: List<Node>, at: i64, regex: bool) -> (List<u8>, Shown) {
+fn build(s: State, nodes: List<Node>, at: i64, regex: bool) -> (List<u8>, Shown, List<u8>) {
     let mine = with_default(nodes)
     var record: List<u8> = [10]
     let everywhere = resolve(s, mine, "", at)
@@ -416,18 +457,20 @@ fn build(s: State, nodes: List<Node>, at: i64, regex: bool) -> (List<u8>, Shown)
     var shown = Shown { ready: true, group: primary_group(s, nodes), groups: everywhere.groups.copy(), prefix: everywhere.prefix.copy(), suffix: everywhere.suffix.copy() }
     for (key, value) in everywhere.meta { shown.meta.push("{key}\t{value}") }
     record.push(0)
-    return (record, shown)
-}
-
-fn rules(permissions: List<(String, bool)>, regex: bool) -> List<u8> {
-    var out = String()
-    for (key, value) in permissions {
-        if regex and key.starts_with("r=") { out.push_str("~") }
-        out.push_str(if value { "+" } else { "-" })
-        out.push_str(key)
-        out.push_str("\n")
+    var vanilla: List<u8> = [10, 0]
+    if not regex and not has_worlds(record) {
+        var keys = List<(String, bool)>()
+        for (key, value) in everywhere.permissions {
+            if key == "*" or key.starts_with("minecraft.") { keys.push((key.copy(), value)) }
+        }
+        let compact = rules(keys, false)
+        if compact.len() <= 246 {
+            vanilla = [10]
+            put_bytes(mut vanilla, "w", compact)
+            vanilla.push(0)
+        }
     }
-    return out.to_bytes()
+    return (record, shown, vanilla)
 }
 
 pub fn refresh_all(ctx: GlobalCtx) ! AbiError {
@@ -476,7 +519,7 @@ pub fn recompute(ctx: GlobalCtx, _captures: List<u8>) ! AbiError {
     var done: usize = 0
     var size: usize = 0
     // Most players have the same settings as someone else, usually none but a group.
-    var known = Map<String, (List<u8>, Shown)>()
+    var known = Map<String, (List<u8>, Shown, List<u8>)>()
     while done < REFRESH_BATCH and size < REFRESH_SIZE and not q.players.is_empty() {
         done += 1
         let p = Player { raw: u64.wrap(q.players.remove(0)) }
@@ -490,11 +533,14 @@ pub fn recompute(ctx: GlobalCtx, _captures: List<u8>) ! AbiError {
             known.insert(same_as.copy(), build(s, user.nodes, at, cfg.regex_permissions))
             size += known[same_as].0.len()
         }
-        let (record, resolved) = known[same_as].copy()
+        let (record, resolved, vanilla) = known[same_as].copy()
         var shown = resolved
         shown.prefix_visible = cfg.show_prefixes and not shown.prefix.is_empty()
         shown.suffix_visible = cfg.show_suffixes and not shown.suffix.is_empty()
         try ctx.data_write(DATA_OWNER_PLAYER, p.raw, LIFETIME_SESSION, RESOLVED, record)
+        var short = vanilla
+        if short.len() >= 10 and (try Trace.of(ctx, p)).until > at { short[4] = 118 }
+        try ctx.data_write(DATA_OWNER_PLAYER, p.raw, LIFETIME_SESSION, VANILLA, short)
         let old = try Shown.of(ctx, p)
         if old.prefix_visible != shown.prefix_visible or (shown.prefix_visible and old.prefix != shown.prefix) {
             try ctx.player_set_prefix(p, if shown.prefix_visible { fitted(shown.prefix) } else { String() })
@@ -514,7 +560,7 @@ fn fitted(text: String) -> String {
 }
 
 /// A player's permissions from their region, for the moments before `recompute` has run.
-fn build_here(ctx: RegionCtx, p: Player) -> (List<u8>, Shown) ! AbiError {
+fn build_here(ctx: RegionCtx, p: Player) -> (List<u8>, Shown, List<u8>) ! AbiError {
     let saved = try ctx.data_read(DATA_OWNER_GLOBAL, 0, LIFETIME_SAVED, PERMISSIONS)
     let bad = AbiError { code: STATUS_BAD_LAYOUT }
     let s = match read_permissions(saved) { ok(v) => v, err(_) => fail bad }
@@ -523,15 +569,22 @@ fn build_here(ctx: RegionCtx, p: Player) -> (List<u8>, Shown) ! AbiError {
 }
 
 pub fn joined(ctx: RegionCtx, p: Player) ! AbiError {
-    let (record, resolved) = try build_here(ctx, p)
+    let (record, resolved, vanilla) = try build_here(ctx, p)
     let cfg = try Config.get(ctx)
     var shown = resolved
     shown.prefix_visible = cfg.show_prefixes and not shown.prefix.is_empty()
     shown.suffix_visible = cfg.show_suffixes and not shown.suffix.is_empty()
     try ctx.data_write(DATA_OWNER_PLAYER, p.raw, LIFETIME_SESSION, RESOLVED, record)
+    try ctx.data_write(DATA_OWNER_PLAYER, p.raw, LIFETIME_SESSION, VANILLA, vanilla)
     if shown.prefix_visible { try ctx.player_set_prefix(p, fitted(shown.prefix)) }
     if shown.suffix_visible { try ctx.player_set_suffix(p, fitted(shown.suffix)) }
     try shown.put(ctx, p)
+}
+
+pub fn vanilla_answer(ctx: RegionCtx, p: Player, node: List<u8>) -> u8? ! AbiError {
+    let data = try ctx.data_read(DATA_OWNER_PLAYER, p.raw, LIFETIME_SESSION, VANILLA)
+    if data.len() < 10 or data[4] != 119 { return none }
+    return some(decide_in(data, [], node))
 }
 
 /// The server's question: 1 has it, 0 doesn't, 2 leaves it to the node's default.
@@ -551,110 +604,4 @@ pub fn rules_of(ctx: GlobalCtx, p: Player) -> List<u8> ! AbiError {
     if not record.is_empty() { return record }
     let u = try load_user(ctx, try ctx.player_uuid(p), "")
     return build(try load_state(ctx), u.nodes, try now(ctx), (try Config.get(ctx)).regex_permissions).0
-}
-
-/// Whether the record has anything after the rules for every world.
-fn has_worlds(record: List<u8>) -> bool {
-    // A compound's type, then an array's: type, name length, the name `w`, length.
-    if record.len() < 9 { return false }
-    let next = 9 + usize(bytes.u32_be(record, 5))
-    return next < record.len() and record[next] != 0
-}
-
-/// 1 and 0 for true and false, or 2 where no rule matches. It reads the record in place, since
-/// the server asks all the time. That's a compound of byte arrays: a type, a name with a 2 byte
-/// length, then a 4 byte length and the rules. The first is for every world.
-pub fn decide_in(record: List<u8>, world: List<u8>, node: List<u8>, mode: u32 = 4) -> u8 {
-    var suffix = List<u8>()
-    if has_worlds(record) {
-        suffix = match mode {
-            0 => "@survival".to_bytes(),
-            1 => "@creative".to_bytes(),
-            2 => "@adventure".to_bytes(),
-            3 => "@spectator".to_bytes(),
-            _ => List<u8>(),
-        }
-    }
-    var combined = world.copy()
-    combined.extend(suffix)
-    var rank: usize = 0
-    var at: usize = 1
-    var from: usize = 0
-    var to: usize = 0
-    while at + 3 <= record.len() and record[at] != 0 {
-        let name = usize(bytes.u16_be(record, at + 1))
-        let start = at + 3 + name + 4
-        let end = start + usize(bytes.u32_be(record, start - 4))
-        let priority: usize = if name == 1 { 1 } else if same(record, at + 4, combined, name - 1) { 4 } else if same(record, at + 4, world, name - 1) { 3 } else if same(record, at + 4, suffix, name - 1) { 2 } else { 0 }
-        if priority > rank {
-            rank = priority
-            from = start
-            to = end
-            if rank == 4 { break }
-        }
-        at = end
-    }
-    return match_rules(record, from, to, node)
-}
-
-fn same(a: List<u8>, at: usize, b: List<u8>, size: usize) -> bool {
-    if b.len() != size { return false }
-    for i in 0..size {
-        if a[at + i] != b[i] { return false }
-    }
-    return true
-}
-
-fn starts(a: List<u8>, prefix: List<u8>) -> bool {
-    return a.len() >= prefix.len() and same(a, 0, prefix, prefix.len())
-}
-
-/// As `model.decide`, over the stored bytes.
-fn match_rules(b: List<u8>, from: usize, to: usize, node: List<u8>) -> u8 {
-    var result: u8 = 2
-    var best: usize = 0
-    var found = false
-    let command = starts(node, COMMANDS.to_bytes())
-    var at = from
-    while at < to {
-        let pattern = b[at] == 126
-        if pattern { at += 1 }
-        let value: u8 = if b[at] == 43 { 1 } else { 0 }
-        at += 1
-        if pattern {
-            let begin = at + 2
-            while at < to and b[at] != 10 { at += 1 }
-            if best < 1 and begin < at and (regex_match(b[begin..at], node) ?? false) {
-                found = true
-                best = 1
-                result = value
-            }
-            at += 1
-            continue
-        }
-        var i: usize = 0
-        while at + i < to and i < node.len() and b[at + i] == node[i] and b[at + i] != 10 { i += 1 }
-        let stop = at + i
-        if stop < to and b[stop] == 10 and i == node.len() { return value }
-        // A command's key covers its parts, as `model.closeness` has it.
-        if command and i > COMMANDS.len() and stop < to and b[stop] == 10 and node[i] == 46 and i > best {
-            best = i
-            found = true
-            result = value
-        }
-        // A wildcard matches where the key ends in `*` right after the shared part, which has to
-        // be empty or end in a dot.
-        if stop + 1 < to and b[stop] == 42 and b[stop + 1] == 10 and (i == 0 or b[stop - 1] == 46) and i < node.len() {
-            let rank: usize = if i == 0 { 0 } else { i + 1 }
-            if not found or rank > best {
-                best = rank
-                found = true
-                result = value
-            }
-        }
-        at = stop
-        while at < to and b[at] != 10 { at += 1 }
-        at += 1
-    }
-    return result
 }

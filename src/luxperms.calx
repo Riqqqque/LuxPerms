@@ -5,13 +5,14 @@
 import calcite.{AbiError, CAP_PROVIDERS, CALL_KIND_PROVIDER, GlobalCtx, LOG_LEVEL_INFO, LOG_LEVEL_WARN, PERMISSION_DEFAULT_OP_LEVEL_4, PROVIDER_MODE_REPLACE, PROVIDER_PERMISSIONS, RegionCtx, Player, STATUS_STALE_HANDLE}
 import calcite.attrs.{every, on, on_reload, plugin}
 import calcite.kit.{CommandInput, Event, Part, arg_spec, command_spec, input_of, is_command, PartTargets, output, suggest, u64_le}
-import commands.{Trace, BASE, OPERATOR, FileJob, FileRead, FileWritten, Import, ImportStep, ExportStep, TellPlayer, complete, run, words}
+import lookup.{starts}
+import commands.{BASE, OPERATOR, FileJob, FileRead, FileWritten, Import, ImportStep, ExportStep, TellPlayer, complete, run, words}
 import service.{LuxPermsService}
-import store.{Clock, Config, History, Queue, Recompute, Shown, answer, entry_of, index_lines, is_lasting, joined, load_state, load_user, now, observe_permission, read_uuid, refresh, refresh_all, save_state, save_users}
+import store.{Trace, vanilla_answer, Clock, Config, History, Queue, Recompute, Shown, answer, entry_of, index_lines, is_lasting, joined, load_state, load_user, now, observe_permission, read_uuid, refresh, refresh_all, save_state, save_users}
 import model.{User, prune}
 import std.nbt.{Tag}
 
-@plugin(id: "luxperms", name: "LuxPerms", version: "0.2.1")
+@plugin(id: "luxperms", name: "LuxPerms", version: "0.2.2")
 pub struct LuxPerms {
     config: Config
     clock: Clock
@@ -51,22 +52,27 @@ impl Part for Provider {
         if kind != CALL_KIND_PROVIDER or data.len() < 13 { return none }
         let ctx = RegionCtx { token: token }
         // An operation number, the player's handle, then the node.
-        let reply = if u64_le(data[0..4]) != 0 { 2u8 } else {
-            match answer(ctx, Player { raw: u64_le(data[4..12]) }, data[12..]) {
-                ok(v) => v,
-                err(e) => {
-                    // Other plugins can still ask about a player who has just left. An error would
-                    // count as a fault, and five in a minute disable the plugin.
-                    if e.code != STATUS_STALE_HANDLE { return some(e.code) }
-                    2u8
-                },
+        if u64_le(data[0..4]) != 0 { return match output(ctx, [2]) { ok => some(0), err(e) => some(e.code) } }
+        let p = Player { raw: u64_le(data[4..12]) }
+        let node = data[12..]
+        let vanilla = starts(node, "minecraft.".to_bytes())
+        if vanilla {
+            if let ok(some(v)) = vanilla_answer(ctx, p, node) {
+                return match output(ctx, [v]) { ok => some(0), err(e) => some(e.code) }
             }
         }
-        // Optional editor suggestions and tracing must never change the answer.
-        if u64_le(data[0..4]) == 0 {
-            if let err(_) = observe_permission(ctx, data[12..]) {}
-            if let err(_) = trace_check(ctx, Player { raw: u64_le(data[4..12]) }, data[12..], reply) {}
+        let reply = match answer(ctx, p, node) {
+            ok(v) => v,
+            err(e) => {
+                // Other plugins can ask about a player who has just left.
+                if e.code != STATUS_STALE_HANDLE { return some(e.code) }
+                2u8
+            },
         }
+        if not vanilla {
+            if let err(_) = observe_permission(ctx, node) {}
+        }
+        if let err(_) = trace_check(ctx, p, node, reply) {}
         return match output(ctx, [reply]) { ok => some(0), err(e) => some(e.code) }
     }
 }
